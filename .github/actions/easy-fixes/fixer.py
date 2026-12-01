@@ -21,11 +21,12 @@ where the tests reach it.
           roll-up for the job summary
 
 A thread ends one of four ways. `fixed`: the change is committed, and the
-thread is resolved. `rejected`: the fixer is sure the finding is moot or
-invalid (a suggestion the file already reads as, or the agent's answer with
-its reason and no edit to the file); the reply says rejected and why, and the
-thread is resolved, so the rejection is on the record like a fix. `left` and
-`not-taken`: a reply says why, and the thread stays open.
+thread is resolved. `rejected`: the agent is sure the finding is moot or
+invalid, gives its reason, made no edit to the file, and saw the file as the
+head has it (no suggestion applied to it in this run); the reply says
+rejected and why, and the thread is resolved, so the rejection is on the
+record like a fix. `left` and `not-taken`: a reply says why, and the thread
+stays open.
 
 When the branch conflicts with its base, the job merges the base in first and
 these decide whether a small model may resolve what git left:
@@ -132,7 +133,7 @@ def apply_body(threads, text):
             t.update(status="left", why="the body-old text is not in the pull request's body as whole lines" if n == 0
                      else f"the body-old text is in the pull request's body {n} times, not once")
         elif old == to:
-            t.update(status="rejected", why="moot: the body-new text is the body-old text, which the body already reads as")
+            t.update(status="left", why="the body already reads as the body-new text")
         else:
             new = pat.sub(lambda _: to, new, count=1)
             changed = True
@@ -219,7 +220,7 @@ def apply_file(root, path, threads):
         if repl and not eol:
             repl[-1] = repl[-1][:-1]
         if repl == lines[s - 1:e]:
-            t.update(status="rejected", why="moot: the file already reads as the suggestion")
+            t.update(status="left", why="the file already reads as the suggestion")
             floor = s
             continue
         lines[s - 1:e] = repl
@@ -386,6 +387,11 @@ def gate(threads, agent, root, moved=()):
                     t.update(status="left", why="the agent rejected it without saying why")
                 elif t["path"] in undone or t["path"] in touched_unfinished:
                     t.update(status="left", why="the agent rejected it but edited its file, so the edit was undone")
+                elif t.get("base_contents"):
+                    # The agent judged the file with a suggestion applied,
+                    # which the gate or the commit may yet drop.
+                    t.update(status="left", why="the agent rejected it on the file with a suggestion applied, "
+                             "which may not be committed")
                 else:
                     t.update(status="rejected", why=why)
             elif a.get("done") is not True:

@@ -574,24 +574,34 @@ class Reject(unittest.TestCase):
     """Sure moot or invalid: a signed reply saying rejected and why, then
     resolved. Not sure: left open."""
 
-    def test_a_suggestion_the_file_already_reads_as_is_rejected_and_resolved(self):
+    def test_a_no_op_suggestion_or_body_pair_is_left_not_rejected(self):
+        # Equal to what is there at the reviewed head, the fence is the
+        # reviewer's slip, not proof the finding is moot: its prose may stand.
         r = Repo({"a.txt": "1\n"})
-        plan = r.plan([node(1, "a.txt", 1, fence("1\n"))])
-        self.assertEqual(plan[0]["status"], "rejected")
+        plan = r.plan([node(1, "a.txt", 1, fence("1\n")),
+                       node(2, "a.txt", 1, body_fix("Head: 1111111", "Head: 1111111"))],
+                      pr_body="Adds.\n\nHead: 1111111\n")
+        self.assertEqual([t["status"] for t in plan], ["left", "left"])
         r.gate([])
         rep = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--failure", "nothing to commit", "--sign", SIGN)
-        self.assertEqual(rep["counts"], {"fixed": 0, "rejected": 1, "not-taken": 0, "left": 0})
-        reply = rep["replies"][0]
-        self.assertTrue(reply["body"].startswith("🤖 Rejected by the fixer: moot: the file already reads as the suggestion."))
-        self.assertTrue(reply["body"].endswith(SIGN))
-        self.assertTrue(reply["resolve"])
+        self.assertFalse(any(x["resolve"] for x in rep["replies"]))
 
-    def test_a_body_pair_that_changes_nothing_is_rejected(self):
-        r = Repo({"a.txt": "1\n"})
-        plan = r.plan([node(1, "a.txt", 1, body_fix("Head: 1111111", "Head: 1111111"))],
-                      pr_body="Adds.\n\nHead: 1111111\n")
-        self.assertEqual(plan[0]["status"], "rejected")
-        self.assertIsNone(r.new_body())
+    def test_a_rejection_on_a_file_a_suggestion_changed_is_left_open(self):
+        # The agent saw the file with T1's suggestion applied; the base moved
+        # the file, so the gate drops that suggestion, and the rejection rests
+        # on a file that is not committed. Without the move it is left too:
+        # the commit may yet fail.
+        for moved in ("a.txt\n", ""):
+            r = Repo({"a.txt": "1\n2\n3\n"})
+            r.plan([node(1, "a.txt", 3, fence("THREE\n")), node(2, "a.txt", 1, "🤖 [nit] [easy] say three")])
+            Path(r.tmp("agent.json")).write_text(json.dumps(
+                [{"thread_id": "T2", "rejected": True, "why": "line 3 already says THREE"}]))
+            Path(r.tmp("moved.txt")).write_text(moved)
+            res = r.run("gate", "--plan", r.tmp("plan.json"), "--agent", r.tmp("agent.json"),
+                        "--root", r.root, "--moved", r.tmp("moved.txt"))
+            st = {t["thread_id"]: t["status"] for t in res["threads"]}
+            self.assertEqual(st["T2"], "left", moved)
+            self.assertIn("suggestion applied", res["threads"][1]["why"])
 
     def test_the_agents_rejection_with_a_reason_and_no_edit_is_resolved(self):
         r = Repo({"a.txt": "1\n", "b.txt": "1\n"})
