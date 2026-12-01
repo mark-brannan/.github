@@ -623,7 +623,7 @@ jobs:
           recheck=false
           if [ "${spend_skip:-false}" = true ]; then
             found=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-                      --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$ARETE_MARKER\"))) | [.updated_at, (.body | contains(\"$HOLD_MARKER\")), (first(.body | capture(\"<sub>head (?<h>[0-9a-f]{7,40})</sub>\") | .h) // \"\")] | @tsv") || found=
+                      --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$ARETE_MARKER\"))) | [.updated_at, (.body | contains(\"$HOLD_MARKER\")), (if (.body | contains(\"output was missing or broken\")) then \"\" else (first(.body | capture(\"<sub>head (?<h>[0-9a-f]{7,40})</sub>\") | .h) // \"\") end)] | @tsv") || found=
             since=$(printf '%s\n' "$found" | head -n 1 | cut -f1)
             held=$(printf '%s\n' "$found" | head -n 1 | cut -f2)
             read_head=$(printf '%s\n' "$found" | head -n 1 | cut -f3)
