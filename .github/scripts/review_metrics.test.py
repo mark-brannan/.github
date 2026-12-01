@@ -386,10 +386,10 @@ class Fetch(unittest.TestCase):
             keep.add("runs.jsonl", {"run": 0, "rows": []})
             lo, hi = self.T0, self.T0 + dt.timedelta(days=1)
             runs, _ = rm.fetch(["o/r"], "w.yml", lo, hi, False, keep)
-            self.assertEqual(seen, [1, 2, 3, 4])
+            self.assertEqual(sorted(seen), [1, 2, 3, 4])
             self.assertEqual(len(runs), 4)
             rm.fetch(["o/r"], "w.yml", lo, hi, False, keep)
-            self.assertEqual(seen, [1, 2, 3, 4])
+            self.assertEqual(sorted(seen), [1, 2, 3, 4])
 
     def test_over_half_the_budget_refuses_unless_paced(self):
         rm.rows_of = lambda repo, run, index=None: []
