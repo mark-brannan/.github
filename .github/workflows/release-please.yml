@@ -127,11 +127,9 @@ jobs:
       # for the tag this token now unlocks -- the manual dispatch below
       # stays the one path to publish, so an App-token tag can't race it.
       #
-      # The token asks for only what release-please uses, so a permission
-      # later granted to the App for something else never reaches this job.
-      # Labels ride on pull-requests: the App holds no issues permission,
-      # and asking for one it lacks fails the token outright. The publish
-      # dispatch below uses github.token, not this one, so no actions here.
+      # Only what release-please uses. A permission the App lacks fails the
+      # token outright, so this list mirrors the App's grant, not a wish list;
+      # the publish dispatch below uses github.token, so no actions here.
       - uses: actions/create-github-app-token@v3
         id: app-token
         with:
