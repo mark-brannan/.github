@@ -140,3 +140,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261201t111934z
 - A failed reviews lookup in triage's arete re-read re-reads rather than skipping Undo: skip the re-read on a failed reviews lookup ([#138](https://github.com/mark-brannan/.github/pull/138))
+
+### 20261201t121743z
+- fixer: the script-provable no-op cases (suggestion already in the file, body pair with equal texts) are rejected and resolved, not left fixer: a rejection on a file the agent edited is left open and the edit undone fixer: agent answer shape rejected:true+why; done and rejected together read as done Undo: revert ([#139](https://github.com/mark-brannan/.github/pull/139))
