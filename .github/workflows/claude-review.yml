@@ -645,7 +645,7 @@ jobs:
             if [ "$held" = true ] && [ -n "$read_head" ] && git cat-file -e "$read_head^{commit}" 2>/dev/null \
                && git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null \
                && read_diff=$(placed "$read_head") && head_diff=$(placed "$HEAD_SHA") \
-               && [ "$read_diff" = "$head_diff" ]; then
+               && [ -n "$head_diff" ] && [ "$read_diff" = "$head_diff" ]; then
               same=true
             fi
             if [ "$held" = true ] && [ "$same" = true ]; then
