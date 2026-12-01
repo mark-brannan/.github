@@ -122,3 +122,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261201t082126z
 - no committed test for the prose-budget base step: one would need a new CI job, which this batch adds none of; a throwaway reproduction stands in Undo: add a .test.py and its CI job once Solace agrees the job ([#136](https://github.com/mark-brannan/.github/pull/136))
+
+### 20261201t082831z
+- Left permission-issues out of the release App token: the App is not granted issues, and asking for it fails the token Undo: add permission-issues: write once the App holds issues ([#137](https://github.com/mark-brannan/.github/pull/137))
