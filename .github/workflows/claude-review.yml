@@ -193,7 +193,9 @@ name: Claude PR Review
 # Whatever the tier, a pull request gets at most `max-reviews` runs, counted
 # by the bot's comments on it; past that every push is skipped as `cap`, the
 # `review:deep` label included. A count that fails leaves the cap unenforced
-# for that run.
+# for that run. While arete-check's not yet holds the pull request, a push
+# the cap or the follow-up rule skips still runs arete-check alone, so the
+# push that fixes its finding can release the hold.
 #
 # The tier names a model; the reviewer's family check can move it, up and
 # never down, and only on the deep tier. The default tier's model stands
@@ -288,7 +290,7 @@ on:
         type: number
         default: 75
       max-reviews:
-        description: Reviews the bot runs on one pull request, counted by its comments there; past this every later push is skipped, the review:deep label included; 0 disables
+        description: Reviews the bot runs on one pull request, counted by its comments there; past this every later push is skipped, the review:deep label included, but for arete-check alone while its not yet holds the pull request; 0 disables
         required: false
         type: number
         default: 4
@@ -384,6 +386,7 @@ jobs:
     outputs:
       run: ${{ steps.gate.outputs.run }}
       checks: ${{ steps.gate.outputs.checks }}
+      maxims: ${{ steps.gate.outputs.maxims }}
       decision: ${{ steps.tier.outputs.decision }}
       model: ${{ steps.tier.outputs.model }}
       effort-arg: ${{ steps.tier.outputs.effort-arg }}
@@ -482,6 +485,8 @@ jobs:
           FOLLOWUP_RISKY_ONLY: ${{ inputs.followup-risky-only }}
           RISKY_PATHS: ${{ inputs.risky-paths }}
           LAST: ${{ steps.fp.outputs.last }}
+          ARETE_MARKER: '<!-- claude-review-check:arete-check -->'
+          HOLD_MARKER: '<!-- claude-review-hold:arete-check -->'
         run: |
           set -euo pipefail
           # Labels are read live, not from the event: no create call (REST or
@@ -597,9 +602,24 @@ jobs:
             decision=skip reason="cap: $reviews reviews already on this PR (at most $MAX_REVIEWS)"
           fi
 
+          # A skip that saves review spend -- the cap, the follow-up rule --
+          # must not freeze arete-check's last not yet: the push that fixes
+          # its finding is the one skipped (mark-brannan/wire-wright#32). While
+          # its comment holds the pull request, the gate below runs
+          # arete-check alone on this head. A lookup that fails leaves the
+          # hold as it was.
+          recheck=false
+          case "$reason" in
+            cap:*|follow-up:*)
+              held=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+                       --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$ARETE_MARKER\"))) | .body | contains(\"$HOLD_MARKER\")") || held=
+              [ "$(printf '%s\n' "$held" | head -n 1)" != true ] || recheck=true ;;
+          esac
+
           {
             echo "decision=$decision"
             echo "reason=$reason"
+            echo "recheck=$recheck"
             echo "design=$design"
             echo "lines=$lines"
             echo "files=$files"
@@ -628,7 +648,7 @@ jobs:
       # review run and says so in the summary.
       - name: Probe the plan budget
         id: budget
-        if: steps.triage.outputs.decision != 'skip' && steps.seen.outputs.cache-hit != 'true' && steps.tok.outputs.present == 'true'
+        if: (steps.triage.outputs.decision != 'skip' || steps.triage.outputs.recheck == 'true') && steps.seen.outputs.cache-hit != 'true' && steps.tok.outputs.present == 'true'
         env:
           TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           PAUSE_AT: ${{ inputs.budget-pause-at }}
@@ -659,6 +679,7 @@ jobs:
         env:
           DECISION: ${{ steps.triage.outputs.decision }}
           REASON: ${{ steps.triage.outputs.reason }}
+          RECHECK: ${{ steps.triage.outputs.recheck }}
           SEED_HOME: ${{ inputs.seed-home }}
           SEEN: ${{ steps.seen.outputs.cache-hit }}
           TOKEN_PRESENT: ${{ steps.tok.outputs.present }}
@@ -686,9 +707,19 @@ jobs:
           # still open: the review:deep label has already settled it.
           substance=$checks
           [ "$DECISION" != deep ] || substance=false
+          maxims=$checks
+          # Triage's recheck: the review is skipped for spend while
+          # arete-check's not yet holds, so arete-check alone re-reads this
+          # head, under the same fingerprint, token and budget tests the
+          # review would face. A spent budget keeps the hold as it was.
+          if [ "$DECISION" = skip ] && [ "$RECHECK" = true ] && [ "$SEED_HOME" = true ] \
+             && [ "$SEEN" != true ] && [ "$TOKEN_PRESENT" = true ] && [ "$PAUSE" != true ]; then
+            checks=true maxims=false checks_why="arete-check alone: its not yet holds and the review is skipped ($REASON), so it re-reads this head"
+          fi
           {
             echo "run=$run"
             echo "checks=$checks"
+            echo "maxims=$maxims"
             echo "substance=$substance"
             echo "outcome=$outcome"
             echo "why=$why"
@@ -1563,8 +1594,9 @@ jobs:
       # arete-check keep and post. Runs whether or not the review landed:
       # the two are independent readings of the same diff. Each check has
       # its own wall clock, so a stuck one cannot use up the job's and cost
-      # the other.
-      - id: maxims
+      # the other. Off on triage's arete-check-alone recheck.
+      - if: needs.triage.outputs.maxims == 'true'
+        id: maxims
         timeout-minutes: 5
         uses: anthropics/claude-code-action@f3b070c88125d33dbae5653df5f143101d4ea9dc # v1.0.276
         # Strip the Anthropic and cloud credentials from every shell the
@@ -2027,8 +2059,10 @@ jobs:
   # stands, and Mergify's `merge` label rule wants no failing check, so the
   # pull request does not queue. No ruleset requires it, so the merge button
   # stays the owner's. It reads the hold from arete-check's comment rather
-  # than this run's output, so a push that runs no arete-check (a skipped
-  # follow-up, a spent budget) keeps the hold the last reading set.
+  # than this run's output, so a push that runs no arete-check (a spent
+  # budget, content already reviewed) keeps the hold the last reading set.
+  # A push the cap or the follow-up rule skips runs arete-check alone while
+  # the hold stands (see triage), so its reading is this head's.
   #
   # Released by an approving review, submitted after the comment last
   # changed, from a person (not a bot) whose association with the repository
