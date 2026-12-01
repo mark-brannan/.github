@@ -34,7 +34,11 @@ name: Conflict sweep
 # concurrency group replaces loses nothing, and the next push to main retries
 # a head whose fixer run errored. A conflict caused by a push to the branch
 # itself is the fixer's on that push's own pull_request event, not this
-# workflow's.
+# workflow's. Two conflicts wake nothing here: one on a stacked pull request
+# whose base is a branch other than main moving (no push to main happens), which
+# waits for the author's next push; and a draft that main outran, which the
+# fixer reads live when the pull request is marked ready (`ready_for_review` is
+# in claude-review's caller example).
 #
 # Each hand-over records how long the conflict waited, so the delay can be
 # read later from GitHub alone, on any machine: the pending `conflict-sweep`
