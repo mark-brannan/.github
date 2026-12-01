@@ -596,25 +596,32 @@ jobs:
           case " $LABELS " in *" review:deep "*) deep_label=true ;; *) deep_label=false ;; esac
           if [ "$decision" != skip ] && [ "$FOLLOWUP_RISKY_ONLY" = true ] && [ "$deep_label" = false ] \
              && [ "$pushed_risky" = 0 ]; then
-            decision=skip reason="follow-up: no risky path or governing document changed since the last reviewed head (${LAST:0:7})"
+            decision=skip spend_skip=true reason="follow-up: no risky path or governing document changed since the last reviewed head (${LAST:0:7})"
           fi
           if [ "$decision" != skip ] && [ "$reviews" != unknown ] && [ "$MAX_REVIEWS" -gt 0 ] && [ "$reviews" -ge "$MAX_REVIEWS" ]; then
-            decision=skip reason="cap: $reviews reviews already on this PR (at most $MAX_REVIEWS)"
+            decision=skip spend_skip=true reason="cap: $reviews reviews already on this PR (at most $MAX_REVIEWS)"
           fi
 
           # A skip that saves review spend -- the cap, the follow-up rule --
           # must not freeze arete-check's last not yet: the push that fixes
           # its finding is the one skipped (mark-brannan/wire-wright#32). While
           # its comment holds the pull request, the gate below runs
-          # arete-check alone on this head. A lookup that fails leaves the
-          # hold as it was.
+          # arete-check alone on this head. A hold the owner has released,
+          # by the arete-hold job's own test, is no hold here, so a re-read
+          # never re-holds over that release. A lookup that fails leaves
+          # the hold as it was.
           recheck=false
-          case "$reason" in
-            cap:*|follow-up:*)
-              held=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-                       --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$ARETE_MARKER\"))) | .body | contains(\"$HOLD_MARKER\")") || held=
-              [ "$(printf '%s\n' "$held" | head -n 1)" != true ] || recheck=true ;;
-          esac
+          if [ "${spend_skip:-false}" = true ]; then
+            found=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+                      --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$ARETE_MARKER\"))) | [.updated_at, (.body | contains(\"$HOLD_MARKER\"))] | @tsv") || found=
+            since=$(printf '%s\n' "$found" | head -n 1 | cut -f1)
+            held=$(printf '%s\n' "$found" | head -n 1 | cut -f2)
+            if [ "$held" = true ]; then
+              released=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate \
+                           --jq ".[] | select(.state == \"APPROVED\" and .user.type == \"User\" and (.author_association == \"OWNER\" or .author_association == \"MEMBER\") and .submitted_at > \"$since\") | .user.login") || released=unknown
+              [ -n "$released" ] || recheck=true
+            fi
+          fi
 
           {
             echo "decision=$decision"
