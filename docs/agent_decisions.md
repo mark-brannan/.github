@@ -113,3 +113,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261112t035951z
 - Older two-part latency notices are read as their sum Undo: drop the sum fallback in parse_notice ([#128](https://github.com/mark-brannan/.github/pull/128))
+
+### 20261201t081205z
+- denial listing names the tool and nothing of its input, parity with the review step Undo: print a command's first word in the listing ([#135](https://github.com/mark-brannan/.github/pull/135))
