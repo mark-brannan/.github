@@ -128,3 +128,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261201t082839z
 - Publish run id taken from the dispatch API's return_run_details, not gh workflow run's printed URL Undo: revert the publish step ([#137](https://github.com/mark-brannan/.github/pull/137))
+
+### 20261201t110911z
+- The arete re-read also covers the follow-up skip, not only the cap Undo: drop |follow-up:* from triage's case ([#138](https://github.com/mark-brannan/.github/pull/138))
