@@ -125,3 +125,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261201t082831z
 - Left permission-issues out of the release App token: the App is not granted issues, and asking for it fails the token Undo: add permission-issues: write once the App holds issues ([#137](https://github.com/mark-brannan/.github/pull/137))
+
+### 20261201t082839z
+- Publish run id taken from the dispatch API's return_run_details, not gh workflow run's printed URL Undo: revert the publish step ([#137](https://github.com/mark-brannan/.github/pull/137))
