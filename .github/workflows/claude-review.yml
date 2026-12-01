@@ -489,7 +489,6 @@ jobs:
           ARETE_MARKER: '<!-- claude-review-check:arete-check -->'
           HOLD_MARKER: '<!-- claude-review-hold:arete-check -->'
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          FP: ${{ steps.fp.outputs.id }}
         run: |
           set -euo pipefail
           # Labels are read live, not from the event: no create call (REST or
@@ -502,8 +501,12 @@ jobs:
           # The bot's comments on this PR: one per review run, plus any reply
           # to an @claude mention, so the count errs toward fewer reviews. A check's
           # brief comment (its hidden claude-review-check marker) is not a review.
-          reviews=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-                      --jq '.[] | select(.user.login == "claude[bot]" and (.body | startswith("<!-- claude-review-check:") | not)) | .id' | wc -l) || reviews=unknown
+          # Fetched once; the arete re-read below reads the same list.
+          comments=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --slurp) || comments=
+          reviews=unknown
+          if [ -n "$comments" ]; then
+            reviews=$(jq '[.[][] | select(.user.login == "claude[bot]" and (.body | startswith("<!-- claude-review-check:") | not))] | length' <<<"$comments") || reviews=unknown
+          fi
           mb=$(git merge-base "origin/$BASE" HEAD)
           # The risky class, one list for the follow-up and skip rules:
           # the built-in globs, then the caller's `risky-paths`, each tried
@@ -615,25 +618,37 @@ jobs:
           # owner approved it), so an approval of an earlier head never
           # spares a later one its reading. Content arete-check has already
           # read is never re-read: the comment names the head it read, and
-          # when that head's changed lines fingerprint as this head's (a
-          # merge from main, the queue's own update), the reading stands,
-          # and so does any release of it. A comment lookup that fails
-          # leaves the hold as it was; a reviews lookup that fails, or a
-          # read head not in the checkout, re-reads.
+          # when that head's diff against its merge base is this head's,
+          # line positions included (a merge from main that touched none of
+          # the PR's files, the queue's own update), the reading stands, and
+          # so does any release of it. Unlike the fingerprint and own(), this
+          # keeps the `@@` lines, so a moved line reads as new content; a
+          # merge from main that shifts the PR's lines re-reads, the safe
+          # side. A comment lookup that fails leaves the hold as it was; a
+          # reviews lookup that fails, or a read head not in the checkout,
+          # re-reads.
+          placed() {
+            git -c core.quotepath=off diff --no-color --no-renames --binary -U0 "$(git merge-base "origin/$BASE" "$1")" "$1" \
+              | grep -vE '^index ' || true
+          }
           recheck=false
           if [ "${spend_skip:-false}" = true ]; then
-            found=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-                      --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$ARETE_MARKER\"))) | [.updated_at, (.body | contains(\"$HOLD_MARKER\")), (first(.body | capture(\"<sub>head (?<h>[0-9a-f]{7,40})</sub>\") | .h) // \"\")] | @tsv") || found=
+            found=
+            if [ -n "$comments" ]; then
+              found=$(jq -r --arg m "$ARETE_MARKER" --arg h "$HOLD_MARKER" \
+                        '.[][] | select(.user.login == "github-actions[bot]" and (.body | startswith($m))) | [.updated_at, (.body | contains($h)), (if (.body | contains("output was missing or broken")) then "" else (first(.body | capture("<sub>head (?<h>[0-9a-f]{7,40})</sub>") | .h) // "") end)] | @tsv' <<<"$comments") || found=
+            fi
             since=$(printf '%s\n' "$found" | head -n 1 | cut -f1)
             held=$(printf '%s\n' "$found" | head -n 1 | cut -f2)
             read_head=$(printf '%s\n' "$found" | head -n 1 | cut -f3)
-            read_fp=
+            same=false
             if [ "$held" = true ] && [ -n "$read_head" ] && git cat-file -e "$read_head^{commit}" 2>/dev/null \
-               && rmb=$(git merge-base "origin/$BASE" "$read_head"); then
-              raw=$(git -c core.quotepath=off diff --no-color --no-renames --binary -U0 "$rmb" "$read_head" | grep -vE '^(index |@@)' || true)
-              if [ -n "$raw" ]; then read_fp=$(printf '%s\n' "$raw" | sha256sum | cut -d' ' -f1); else read_fp=empty; fi
+               && git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null \
+               && read_diff=$(placed "$read_head") && head_diff=$(placed "$HEAD_SHA") \
+               && [ "$read_diff" = "$head_diff" ]; then
+              same=true
             fi
-            if [ "$held" = true ] && [ "$read_fp" = "$FP" ]; then
+            if [ "$held" = true ] && [ "$same" = true ]; then
               echo "::notice::arete-check already read this content at ${read_head}; no re-read"
             elif [ "$held" = true ]; then
               released=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate \
