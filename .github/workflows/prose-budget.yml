@@ -27,11 +27,12 @@ name: prose-budget
 # still override `claude-ref` to try an engine branch before it lands. The
 # engine moved here from mark-brannan/dotfiles `.local/bin` (dotfiles#358).
 #
-# On a pull_request event the engine runs with `--base <base sha>`, so the
-# change rules (`delta`, `land_alone`, diff-scoped `voice`) judge
-# base...HEAD. On any other event (push, workflow_dispatch) there is no base
-# to diff against, so it falls back to `--tree` and only the tree-state rules
-# run. Gate pull requests with this; a push run is a smoke check, not the gate.
+# On a pull_request event the engine runs with `--base origin/<base branch>`,
+# so the change rules (`delta`, `land_alone`, diff-scoped `voice`) judge the
+# PR's own change and nothing the base branch gained since it forked. On any
+# other event (push, workflow_dispatch) there is no base to diff against, so
+# it falls back to `--tree` and only the tree-state rules run. Gate pull
+# requests with this; a push run is a smoke check, not the gate.
 #
 # No setup-python: python3 ships on every GitHub-hosted runner, and a step
 # below prints the version so a runner image change shows up in the log.
@@ -106,7 +107,7 @@ jobs:
           CONFIG: ${{ inputs.config }}
           REQUIRE_CONFIG: ${{ inputs.require-config }}
           WARN_ONLY: ${{ inputs.warn-only }}
-          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE: ${{ github.event.pull_request.base.ref }}
           CLAUDE_REF: ${{ inputs.claude-ref }}
         run: |
           set -uo pipefail
@@ -124,7 +125,9 @@ jobs:
           if [ "$REQUIRE_CONFIG" = true ]; then args+=(--require-config); fi
           if [ "$WARN_ONLY" = true ]; then args+=(--warn-only); fi
           if [ -n "$BASE" ]; then
-            args+=(--base "$BASE")
+            # origin/<base> is at or past the test merge's base parent; the event's
+            # base sha can be older and would charge the PR with files the base gained since.
+            args+=(--base "origin/$BASE")
           else
             echo "::notice::not a pull_request event; running tree rules only (--tree)"
             args+=(--tree)
