@@ -421,8 +421,8 @@ def report(threads, sha, failure, sign, note="", body_failure=""):
         elif t["status"] == "fixed":
             text = f"🤖 Fixed in {sha} ({'suggestion applied' if t.get('how') == 'suggestion' else 'agent edit'})."
         elif t["status"] == "rejected":
-            text = (f"🤖 Rejected by the fixer: {t['why'].rstrip('.')}. No change made; the thread is resolved, "
-                    "so reopen it if the finding stands.")
+            text = (f"🤖 Rejected by the fixer: {t['why'].rstrip('.')}. No change made; the fixer resolves the "
+                    "thread, so reopen it if the finding stands.")
         elif t["status"] == "not-taken":
             text = f"🤖 Not taken by the fixer: {t['why']}."
         else:
