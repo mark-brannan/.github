@@ -394,7 +394,7 @@ def gate(threads, agent, root, moved=()):
                     t.update(status="left", why="the agent rejected it without saying why")
                 elif t["path"] in undone or t["path"] in touched_unfinished:
                     t.update(status="left", why="the agent rejected it but edited its file, so the edit was undone")
-                elif t.get("base_contents"):
+                elif "base_contents" in t:
                     # The agent judged the file with a suggestion applied,
                     # which the gate or the commit may yet drop.
                     t.update(status="left", why="the agent rejected it on the file with a suggestion applied, "
