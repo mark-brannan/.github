@@ -137,3 +137,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261201t110920z
 - A failed lookup of the arete hold comment runs no re-read and leaves the hold as it was Undo: treat a failed lookup as held ([#138](https://github.com/mark-brannan/.github/pull/138))
+
+### 20261201t111934z
+- A failed reviews lookup in triage's arete re-read re-reads rather than skipping Undo: skip the re-read on a failed reviews lookup ([#138](https://github.com/mark-brannan/.github/pull/138))
