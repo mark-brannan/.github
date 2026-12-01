@@ -116,3 +116,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261201t081205z
 - denial listing names the tool and nothing of its input, parity with the review step Undo: print a command's first word in the listing ([#135](https://github.com/mark-brannan/.github/pull/135))
+
+### 20261201t082121z
+- prose-budget base is origin/<base branch>, not HEAD^1, so it also holds when a caller checks out the PR head Undo: swap the one BASE= line for HEAD^1 ([#136](https://github.com/mark-brannan/.github/pull/136))
