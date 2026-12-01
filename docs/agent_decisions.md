@@ -134,3 +134,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261201t110916z
 - The re-read past the cap runs arete-check alone, not maxims-check Undo: set maxims=true on the re-read ([#138](https://github.com/mark-brannan/.github/pull/138))
+
+### 20261201t110920z
+- A failed lookup of the arete hold comment runs no re-read and leaves the hold as it was Undo: treat a failed lookup as held ([#138](https://github.com/mark-brannan/.github/pull/138))
