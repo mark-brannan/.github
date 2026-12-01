@@ -636,7 +636,7 @@ jobs:
             found=
             if [ -n "$comments" ]; then
               found=$(jq -r --arg m "$ARETE_MARKER" --arg h "$HOLD_MARKER" \
-                        '.[][] | select(.user.login == "github-actions[bot]" and (.body | startswith($m))) | [.updated_at, (.body | contains($h)), (if (.body | contains("output was missing or broken")) then "" else (first(.body | capture("<sub>head (?<h>[0-9a-f]{7,40})</sub>") | .h) // "") end)] | @tsv' <<<"$comments") || found=
+                        '.[][] | select(.user.login == "github-actions[bot]" and (.body | startswith($m))) | [.updated_at, (.body | contains($h)), (if (.body | contains("output was missing or broken")) then "" else ([.body | capture("<sub>head (?<h>[0-9a-f]{7,40})</sub>"; "g") | .h] | last // "") end)] | @tsv' <<<"$comments") || found=
             fi
             since=$(printf '%s\n' "$found" | head -n 1 | cut -f1)
             held=$(printf '%s\n' "$found" | head -n 1 | cut -f2)
