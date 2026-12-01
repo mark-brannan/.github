@@ -126,11 +126,17 @@ jobs:
       # `push: tags` trigger is deliberately absent rather than relied on
       # for the tag this token now unlocks -- the manual dispatch below
       # stays the one path to publish, so an App-token tag can't race it.
+      #
+      # Only what release-please uses. A permission the App lacks fails the
+      # token outright, so this list mirrors the App's grant, not a wish list;
+      # the publish dispatch below uses github.token, so no actions here.
       - uses: actions/create-github-app-token@v3
         id: app-token
         with:
           client-id: ${{ secrets.RELEASE_PLEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
 
       - uses: googleapis/release-please-action@v5
         id: release
@@ -171,8 +177,10 @@ jobs:
       # `gh` shells out to `git` to find the repo unless told otherwise, and
       # this job never checks the repo out -- GH_REPO stands in for that.
       # In a called workflow `github.repository` is the CALLER's repository,
-      # which is what we want: the dispatch, the run lookup and the trusted
-      # publisher all belong to the repo being released.
+      # which is what we want: the dispatch, the run watch and the trusted
+      # publisher all belong to the repo being released. The dispatch API
+      # returns the id of the run it created, so the run watched is this
+      # dispatch's own, never a neighbour's picked out by tag and age.
       - name: Trigger the publish, and wait for it to actually succeed
         if: inputs.publish && steps.pick.outputs.release_created == 'true'
         env:
@@ -181,18 +189,10 @@ jobs:
           TAG: ${{ steps.pick.outputs.tag_name }}
           WORKFLOW: ${{ inputs.publish-workflow }}
         run: |
-          BEFORE=$(gh run list --workflow="$WORKFLOW" --json databaseId --jq '.[0].databaseId // 0')
-          gh workflow run "$WORKFLOW" --ref "$TAG"
-
-          RUN_ID=""
-          for i in $(seq 1 20); do
-            sleep 5
-            RUN_ID=$(gh run list --workflow="$WORKFLOW" --json databaseId,event,headBranch \
-              --jq "[.[] | select(.event == \"workflow_dispatch\" and .headBranch == \"$TAG\" and .databaseId > $BEFORE)][0].databaseId // empty")
-            if [ -n "$RUN_ID" ]; then break; fi
-          done
+          RUN_ID=$(gh api -X POST "repos/$GH_REPO/actions/workflows/$WORKFLOW/dispatches" \
+            -f ref="$TAG" -F return_run_details=true --jq '.workflow_run_id // empty')
           if [ -z "$RUN_ID" ]; then
-            echo "Could not find the triggered publish run for $TAG" >&2
+            echo "Dispatched $WORKFLOW for $TAG but no run id came back; it may still be running, check the Actions tab" >&2
             exit 1
           fi
           echo "Watching publish run $RUN_ID for $TAG"
