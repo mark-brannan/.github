@@ -194,7 +194,7 @@ jobs:
           RUN_ID=$(gh api -X POST "repos/$GH_REPO/actions/workflows/$WORKFLOW/dispatches" \
             -f ref="$TAG" -F return_run_details=true --jq '.workflow_run_id // empty')
           if [ -z "$RUN_ID" ]; then
-            echo "The dispatch of $WORKFLOW for $TAG returned no run id" >&2
+            echo "Dispatched $WORKFLOW for $TAG but no run id came back; it may still be running, check the Actions tab" >&2
             exit 1
           fi
           echo "Watching publish run $RUN_ID for $TAG"
