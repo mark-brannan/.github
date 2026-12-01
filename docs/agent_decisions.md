@@ -131,3 +131,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261201t110911z
 - The arete re-read also covers the follow-up skip, not only the cap Undo: drop |follow-up:* from triage's case ([#138](https://github.com/mark-brannan/.github/pull/138))
+
+### 20261201t110916z
+- The re-read past the cap runs arete-check alone, not maxims-check Undo: set maxims=true on the re-read ([#138](https://github.com/mark-brannan/.github/pull/138))
