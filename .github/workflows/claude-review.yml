@@ -2502,8 +2502,10 @@ jobs:
             - Reject it, only when you are sure, from the file as it is, that
               the finding is moot (the file already does what it asks) or
               invalid (it is wrong about the file). Make no edit to that
-              file: a rejected thread is closed, and any edit to its file is
-              undone.
+              file, for this or any other finding: an edit to a rejected
+              thread's file is undone and leaves every thread on that file
+              open. If another finding on the same file needs a fix, leave
+              this one instead of rejecting it.
             - Leave it, when the fix is unclear, touches another file, needs
               judgment, or you are not sure. A left thread stays open for a
               person; leaving is always safe.
