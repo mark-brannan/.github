@@ -177,12 +177,10 @@ jobs:
       # `gh` shells out to `git` to find the repo unless told otherwise, and
       # this job never checks the repo out -- GH_REPO stands in for that.
       # In a called workflow `github.repository` is the CALLER's repository,
-      # which is what we want: the dispatch, the run lookup and the trusted
-      # publisher all belong to the repo being released.
-      #
-      # The dispatch API hands back the id of the run it created, so the
-      # run watched is this dispatch's own, never a neighbour's picked out
-      # of the run list by tag and age.
+      # which is what we want: the dispatch, the run watch and the trusted
+      # publisher all belong to the repo being released. The dispatch API
+      # returns the id of the run it created, so the run watched is this
+      # dispatch's own, never a neighbour's picked out by tag and age.
       - name: Trigger the publish, and wait for it to actually succeed
         if: inputs.publish && steps.pick.outputs.release_created == 'true'
         env:
