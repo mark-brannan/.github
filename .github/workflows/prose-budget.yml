@@ -126,12 +126,8 @@ jobs:
           if [ "$REQUIRE_CONFIG" = true ]; then args+=(--require-config); fi
           if [ "$WARN_ONLY" = true ]; then args+=(--warn-only); fi
           if [ -n "$BASE" ]; then
-            # Judge only the PR's own change. The checkout is GitHub's test
-            # merge, built on the base branch as it is now; the event's base
-            # sha can be older, and the engine's merge-base with it would
-            # charge the PR with every file the base branch changed since. The
-            # base branch from the full fetch above is that merge's base
-            # parent or past it, so its merge-base with HEAD is the parent.
+            # origin/<base> is at or past the test merge's base parent; the event's
+            # base sha can be older and would charge the PR with files the base gained since.
             if git rev-parse -q --verify "refs/remotes/origin/$BASE_REF^{commit}" >/dev/null; then
               BASE="origin/$BASE_REF"
             fi
