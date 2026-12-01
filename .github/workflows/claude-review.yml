@@ -381,8 +381,9 @@ jobs:
     # The seeded Stop hook's off switch; see the review job.
     env:
       CLAUDE_STOP_COMMIT: off
-    # The gate's two switches -- `run` for the review, `checks` for
-    # maxims-check and arete-check -- and what the jobs behind it pass on.
+    # The gate's three switches -- `run` for the review, `checks` for the
+    # checks job and arete-check, `maxims` for maxims-check -- and what the
+    # jobs behind it pass on.
     outputs:
       run: ${{ steps.gate.outputs.run }}
       checks: ${{ steps.gate.outputs.checks }}
