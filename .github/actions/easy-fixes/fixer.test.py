@@ -639,6 +639,17 @@ class Reject(unittest.TestCase):
         rep = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--failure", "nothing to commit", "--sign", SIGN)
         self.assertFalse(any(x["resolve"] for x in rep["replies"]))
 
+    def test_the_agents_reason_is_one_line_that_pings_no_one(self):
+        r = Repo({"a.txt": "1\n", "b.txt": "1\n"})
+        r.plan([node(1, "a.txt", 1, "🤖 [nit] [easy] x"), node(2, "b.txt", 1, "🤖 [nit] [easy] y")])
+        res = r.gate([{"thread_id": "T1", "rejected": True, "why": "see @someone\n| x | y |" + "z" * 300},
+                      {"thread_id": "T2", "done": False, "why": "ask @someone\nelse"}])
+        for t in res["threads"]:
+            self.assertNotIn("\n", t["why"])
+            self.assertNotIn("@s", t["why"])
+            self.assertLessEqual(len(t["why"]), 200)
+        self.assertEqual(res["threads"][0]["status"], "rejected")
+
     def test_done_and_rejected_together_is_read_as_done(self):
         r = Repo({"a.txt": "1\n"})
         r.plan([node(1, "a.txt", 1, "🤖 [nit] [easy] x")])

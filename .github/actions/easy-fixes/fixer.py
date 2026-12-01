@@ -325,6 +325,13 @@ def changed_tracked(root):
     return pairs
 
 
+def plain(text):
+    """Model text as one plain line a comment can carry: no control
+    characters, no @-mention, at most NOTE_MAX characters."""
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(text or "")).strip().replace("@", "@\u200b")
+    return text[:NOTE_MAX]
+
+
 def gate(threads, agent, root, moved=()):
     """Keep only changes a taken thread names; revert the
     rest. `moved` is the paths the base branch changed since the head the
@@ -382,7 +389,7 @@ def gate(threads, agent, root, moved=()):
             if a is None:
                 t.update(status="left", why="the agent gave no answer for it")
             elif a.get("rejected") is True and a.get("done") is not True:
-                why = str(a.get("why") or "").strip()
+                why = plain(a.get("why"))
                 if not why:
                     t.update(status="left", why="the agent rejected it without saying why")
                 elif t["path"] in undone or t["path"] in touched_unfinished:
@@ -395,7 +402,7 @@ def gate(threads, agent, root, moved=()):
                 else:
                     t.update(status="rejected", why=why)
             elif a.get("done") is not True:
-                t.update(status="left", why=str(a.get("why") or "the agent did not take it"))
+                t.update(status="left", why=plain(a.get("why")) or "the agent did not take it")
             elif t["path"] in undone:
                 t.update(status="left", why=f"the agent said done but {undone[t['path']]}")
             elif t["path"] in kept:
@@ -557,9 +564,7 @@ def notes(answers, files):
         path, sep, text = ln.partition(":")
         path = path.strip().strip("`")
         if sep and path in files and path not in out:
-            text = re.sub(r"[\x00-\x1f\x7f]", " ", text).strip().replace("@", "@\u200b")
-            text = text.replace("|", "\\|")
-            out[path] = text[:NOTE_MAX] or "no note"
+            out[path] = plain(text).replace("|", "\\|") or "no note"
     return {f: out.get(f, "no note from the model") for f in files}
 
 
