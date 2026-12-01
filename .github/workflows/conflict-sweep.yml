@@ -39,6 +39,7 @@ name: Conflict sweep
 # Each hand-over records how long the conflict waited, so the delay can be
 # read later from GitHub alone, on any machine: the pending `conflict-sweep`
 # status on the head (statuses are kept for good) and a `conflict-latency`
+# notice on the run carry the push that caused the conflict (the later of the
 # last push to the base or to the branch) and the hand-over time. The base's
 # last push is the one that woke this run: a conflict an earlier run left as
 # UNKNOWN is older than that, so its delay under-reads.
@@ -156,14 +157,21 @@ jobs:
           }
           picked=()
           heads=()
+          # GitHub computes `mergeable` lazily after the base moves, for every
+          # open PR at once. The re-reads below share one budget for the run,
+          # 20 × 3 s, so a pile of PRs still UNKNOWN cannot outlast the job's
+          # timeout; one still UNKNOWN when it runs out is left for the next
+          # push to main or a dispatch.
+          waits=20
           echo "| PR | caused by | caused at | handed over after |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
           while IFS=$'\t' read -r -u 3 pr state sha base head; do
             [ -n "$pr" ] || continue
-            # GitHub computes `mergeable` lazily after the base moves; re-read
-            # only while it is still being computed.
+            # Re-read only while it is still being computed.
             for _ in 1 2 3 4 5; do
               [ "$state" != UNKNOWN ] && break
+              [ "$waits" -gt 0 ] || break
+              waits=$((waits - 1))
               sleep 3
               info=$(gh pr view "$pr" --json mergeable,headRefOid) || break
               state=$(jq -r '.mergeable // "UNKNOWN"' <<<"$info")
