@@ -5,7 +5,8 @@
 # What matters: only this head's open, unanswered claude[bot] [easy] threads
 # are taken; a suggestion fence replaces exactly its lines; any path, hooks and
 # workflows included, is fixed like another; an edit no taken thread
-# names never reaches the commit; and every thread gets one reply.
+# names never reaches the commit; every thread gets one reply; and only a
+# fixed thread, or one the fixer is sure is moot or invalid, is resolved.
 import base64
 import json
 import os
@@ -515,7 +516,7 @@ class Body(unittest.TestCase):
         res = r.gate([])
         self.assertEqual(res["additions"], [])
         rep = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--failure", "nothing to commit", "--sign", SIGN)
-        self.assertEqual(rep["counts"], {"fixed": 2, "not-taken": 0, "left": 0})
+        self.assertEqual(rep["counts"], {"fixed": 2, "rejected": 0, "not-taken": 0, "left": 0})
         self.assertIn("pull request's body", rep["replies"][0]["body"])
 
     def test_text_absent_repeated_or_unreadable_is_left_and_the_body_stays(self):
@@ -547,7 +548,7 @@ class Body(unittest.TestCase):
         r.plan([node(1, "a.txt", 1, body_fix("Head: 1111111", "Head: 2222222"))], pr_body=self.BODY)
         r.gate([])
         rep = r.run("report", "--gate", r.tmp("gate.json"), "--body-failure", "GitHub refused the edit", "--sign", SIGN)
-        self.assertEqual(rep["counts"], {"fixed": 0, "not-taken": 0, "left": 1})
+        self.assertEqual(rep["counts"], {"fixed": 0, "rejected": 0, "not-taken": 0, "left": 1})
         self.assertIn("GitHub refused the edit", rep["replies"][0]["body"])
         self.assertFalse(rep["replies"][0]["resolve"])
 
@@ -559,7 +560,7 @@ class Report(unittest.TestCase):
         r.gate([])
         res = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--failure",
                     "the App token cannot write contents", "--sign", SIGN)
-        self.assertEqual(res["counts"], {"fixed": 0, "not-taken": 1, "left": 1})
+        self.assertEqual(res["counts"], {"fixed": 0, "rejected": 0, "not-taken": 1, "left": 1})
         self.assertEqual([x["comment_id"] for x in res["replies"]], [101, 102])
         self.assertTrue(all(x["body"].endswith(SIGN) for x in res["replies"]))
         res = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "abc1234", "--sign", SIGN)
@@ -567,6 +568,73 @@ class Report(unittest.TestCase):
         self.assertIn("abc1234", res["replies"][0]["body"])
         # Only a fixed thread is resolved; a declined one stays open.
         self.assertEqual([(x["thread_id"], x["resolve"]) for x in res["replies"]], [("T1", True), ("T2", False)])
+
+
+class Reject(unittest.TestCase):
+    """Sure moot or invalid: a signed reply saying rejected and why, then
+    resolved. Not sure: left open."""
+
+    def test_a_suggestion_the_file_already_reads_as_is_rejected_and_resolved(self):
+        r = Repo({"a.txt": "1\n"})
+        plan = r.plan([node(1, "a.txt", 1, fence("1\n"))])
+        self.assertEqual(plan[0]["status"], "rejected")
+        r.gate([])
+        rep = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--failure", "nothing to commit", "--sign", SIGN)
+        self.assertEqual(rep["counts"], {"fixed": 0, "rejected": 1, "not-taken": 0, "left": 0})
+        reply = rep["replies"][0]
+        self.assertTrue(reply["body"].startswith("🤖 Rejected by the fixer: moot: the file already reads as the suggestion."))
+        self.assertTrue(reply["body"].endswith(SIGN))
+        self.assertTrue(reply["resolve"])
+
+    def test_a_body_pair_that_changes_nothing_is_rejected(self):
+        r = Repo({"a.txt": "1\n"})
+        plan = r.plan([node(1, "a.txt", 1, body_fix("Head: 1111111", "Head: 1111111"))],
+                      pr_body="Adds.\n\nHead: 1111111\n")
+        self.assertEqual(plan[0]["status"], "rejected")
+        self.assertIsNone(r.new_body())
+
+    def test_the_agents_rejection_with_a_reason_and_no_edit_is_resolved(self):
+        r = Repo({"a.txt": "1\n", "b.txt": "1\n"})
+        r.plan([node(1, "a.txt", 1, "🤖 [nit] [easy] say one"), node(2, "b.txt", 1, "🤖 [nit] [easy] x")])
+        r.write("b.txt", "B\n")
+        res = r.gate([{"thread_id": "T1", "rejected": True, "why": "line 1 already says one."},
+                      {"thread_id": "T2", "done": True}])
+        st = {t["thread_id"]: (t["status"], t.get("why")) for t in res["threads"]}
+        self.assertEqual(st["T1"], ("rejected", "line 1 already says one."))
+        self.assertEqual(st["T2"][0], "fixed")
+        self.assertEqual([a["path"] for a in res["additions"]], ["b.txt"])
+        rep = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "abc1234", "--sign", SIGN)
+        self.assertIn("Rejected by the fixer: line 1 already says one. No change", rep["replies"][0]["body"])
+        self.assertEqual([(x["thread_id"], x["resolve"]) for x in rep["replies"]], [("T1", True), ("T2", True)])
+
+    def test_a_rejection_without_a_reason_or_with_an_edit_is_left_open(self):
+        r = Repo({"a.txt": "1\n", "b.txt": "1\n2\n", "c.txt": "1\n"})
+        r.plan([node(1, "a.txt", 1, "🤖 [nit] [easy] x"),
+                node(2, "b.txt", 1, "🤖 [nit] [easy] x"), node(3, "b.txt", 2, "🤖 [nit] [easy] y"),
+                node(4, "c.txt", 1, "🤖 [nit] [easy] z")])
+        # The agent edits b.txt, fixing T3 and rejecting T2 on the same file:
+        # the rejection says the file needs no change for T2, so the edit is
+        # not trusted and both stay open. c.txt holds only a rejection, and
+        # an edit to it is reverted too.
+        r.write("b.txt", "1\nTWO\n")
+        r.write("c.txt", "Z\n")
+        res = r.gate([{"thread_id": "T1", "rejected": True, "why": "  "},
+                      {"thread_id": "T2", "rejected": True, "why": "already so"},
+                      {"thread_id": "T3", "done": True},
+                      {"thread_id": "T4", "rejected": True, "why": "already so"}])
+        st = {t["thread_id"]: t["status"] for t in res["threads"]}
+        self.assertEqual(st, {"T1": "left", "T2": "left", "T3": "left", "T4": "left"})
+        self.assertEqual(res["additions"], [])
+        self.assertEqual((r.read("b.txt"), r.read("c.txt")), ("1\n2\n", "1\n"))
+        rep = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--failure", "nothing to commit", "--sign", SIGN)
+        self.assertFalse(any(x["resolve"] for x in rep["replies"]))
+
+    def test_done_and_rejected_together_is_read_as_done(self):
+        r = Repo({"a.txt": "1\n"})
+        r.plan([node(1, "a.txt", 1, "🤖 [nit] [easy] x")])
+        r.write("a.txt", "X\n")
+        res = r.gate([{"thread_id": "T1", "done": True, "rejected": True, "why": "?"}])
+        self.assertEqual(res["threads"][0]["status"], "fixed")
 
 
 if __name__ == "__main__":

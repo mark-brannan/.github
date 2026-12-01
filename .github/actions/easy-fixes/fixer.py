@@ -17,8 +17,15 @@ where the tests reach it.
           files become
           createCommitOnBranch additions
   report  the commit's sha (or why there is none) -> one reply per thread,
-          which threads to resolve (the fixed ones) and the roll-up for the
-          job summary
+          which threads to resolve (the fixed and the rejected ones) and the
+          roll-up for the job summary
+
+A thread ends one of four ways. `fixed`: the change is committed, and the
+thread is resolved. `rejected`: the fixer is sure the finding is moot or
+invalid (a suggestion the file already reads as, or the agent's answer with
+its reason and no edit to the file); the reply says rejected and why, and the
+thread is resolved, so the rejection is on the record like a fix. `left` and
+`not-taken`: a reply says why, and the thread stays open.
 
 When the branch conflicts with its base, the job merges the base in first and
 these decide whether a small model may resolve what git left:
@@ -125,7 +132,7 @@ def apply_body(threads, text):
             t.update(status="left", why="the body-old text is not in the pull request's body as whole lines" if n == 0
                      else f"the body-old text is in the pull request's body {n} times, not once")
         elif old == to:
-            t.update(status="left", why="the body already reads as the body-new text")
+            t.update(status="rejected", why="moot: the body-new text is the body-old text, which the body already reads as")
         else:
             new = pat.sub(lambda _: to, new, count=1)
             changed = True
@@ -212,7 +219,7 @@ def apply_file(root, path, threads):
         if repl and not eol:
             repl[-1] = repl[-1][:-1]
         if repl == lines[s - 1:e]:
-            t.update(status="left", why="the file already reads as the suggestion")
+            t.update(status="rejected", why="moot: the file already reads as the suggestion")
             floor = s
             continue
         lines[s - 1:e] = repl
@@ -326,6 +333,8 @@ def gate(threads, agent, root, moved=()):
     and the files to commit."""
     answers = {a.get("thread_id"): a for a in agent if isinstance(a, dict)}
     agent_threads = [t for t in threads if t.get("status") == "agent"]
+    # A rejected thread counts as unfinished here: a rejection says the file
+    # needs no change for it, so an edit to that file is not trusted either.
     unfinished = {t["path"] for t in agent_threads
                   if answers.get(t["thread_id"], {}).get("done") is not True}
     # A file the agent edited while leaving one of its threads unfinished
@@ -371,6 +380,14 @@ def gate(threads, agent, root, moved=()):
             a = answers.get(t["thread_id"])
             if a is None:
                 t.update(status="left", why="the agent gave no answer for it")
+            elif a.get("rejected") is True and a.get("done") is not True:
+                why = str(a.get("why") or "").strip()
+                if not why:
+                    t.update(status="left", why="the agent rejected it without saying why")
+                elif t["path"] in undone or t["path"] in touched_unfinished:
+                    t.update(status="left", why="the agent rejected it but edited its file, so the edit was undone")
+                else:
+                    t.update(status="rejected", why=why)
             elif a.get("done") is not True:
                 t.update(status="left", why=str(a.get("why") or "the agent did not take it"))
             elif t["path"] in undone:
@@ -388,8 +405,8 @@ def gate(threads, agent, root, moved=()):
 
 def report(threads, sha, failure, sign, note="", body_failure=""):
     """One reply per thread and the roll-up. A fix without a commit is `left`;
-    so is a body edit that was not saved. A fixed thread is marked to be
-    resolved; every other one stays open for the author."""
+    so is a body edit that was not saved. A fixed or rejected thread is marked
+    to be resolved; every other one stays open for the author."""
     replies = []
     for t in threads:
         if t["status"] == "body":
@@ -403,6 +420,9 @@ def report(threads, sha, failure, sign, note="", body_failure=""):
             text = "🤖 Fixed in the pull request's body (the body-old text replaced by the body-new text)."
         elif t["status"] == "fixed":
             text = f"🤖 Fixed in {sha} ({'suggestion applied' if t.get('how') == 'suggestion' else 'agent edit'})."
+        elif t["status"] == "rejected":
+            text = (f"🤖 Rejected by the fixer: {t['why'].rstrip('.')}. No change made; the thread is resolved, "
+                    "so reopen it if the finding stands.")
         elif t["status"] == "not-taken":
             text = f"🤖 Not taken by the fixer: {t['why']}."
         else:
@@ -410,10 +430,10 @@ def report(threads, sha, failure, sign, note="", body_failure=""):
         if note:
             text += f"\n\n{note}"
         replies.append({"comment_id": t["comment_id"], "body": f"{text}\n\n{sign}",
-                        "thread_id": t["thread_id"], "resolve": t["status"] == "fixed"})
-    counts = {k: sum(t["status"] == k for t in threads) for k in ("fixed", "not-taken", "left")}
+                        "thread_id": t["thread_id"], "resolve": t["status"] in ("fixed", "rejected")})
+    counts = {k: sum(t["status"] == k for t in threads) for k in ("fixed", "rejected", "not-taken", "left")}
     md = ["### Claude fixer", "",
-          f"fixed {counts['fixed']}, not taken {counts['not-taken']}, left {counts['left']}"
+          f"fixed {counts['fixed']}, rejected {counts['rejected']}, not taken {counts['not-taken']}, left {counts['left']}"
           + (f"; commit {sha}" if sha else "") + (f"; {note}" if note else ""), ""]
     if threads:
         md += ["| thread | path | outcome | why |", "|---|---|---|---|"]
