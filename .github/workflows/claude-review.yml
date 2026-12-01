@@ -488,6 +488,7 @@ jobs:
           LAST: ${{ steps.fp.outputs.last }}
           ARETE_MARKER: '<!-- claude-review-check:arete-check -->'
           HOLD_MARKER: '<!-- claude-review-hold:arete-check -->'
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           # Labels are read live, not from the event: no create call (REST or
@@ -607,10 +608,12 @@ jobs:
           # must not freeze arete-check's last not yet: the push that fixes
           # its finding is the one skipped (mark-brannan/wire-wright#32). While
           # its comment holds the pull request, the gate below runs
-          # arete-check alone on this head. A hold the owner has released,
-          # by the arete-hold job's own test, is no hold here, so a re-read
-          # never re-holds over that release. A lookup that fails leaves
-          # the hold as it was.
+          # arete-check alone on this head, as every reviewed push does. An
+          # approval the arete-hold job would take as the release counts
+          # here only when it approved this very head (a re-run after the
+          # owner approved it), so an approval of an earlier head never
+          # spares a later one its reading. A comment lookup that fails
+          # leaves the hold as it was; a reviews lookup that fails re-reads.
           recheck=false
           if [ "${spend_skip:-false}" = true ]; then
             found=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
@@ -619,7 +622,7 @@ jobs:
             held=$(printf '%s\n' "$found" | head -n 1 | cut -f2)
             if [ "$held" = true ]; then
               released=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate \
-                           --jq ".[] | select(.state == \"APPROVED\" and .user.type == \"User\" and (.author_association == \"OWNER\" or .author_association == \"MEMBER\") and .submitted_at > \"$since\") | .user.login") || released=unknown
+                           --jq ".[] | select(.state == \"APPROVED\" and .user.type == \"User\" and (.author_association == \"OWNER\" or .author_association == \"MEMBER\") and .submitted_at > \"$since\" and .commit_id == \"$HEAD_SHA\") | .user.login") || released=
               [ -n "$released" ] || recheck=true
             fi
           fi
