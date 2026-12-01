@@ -119,3 +119,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261201t082121z
 - prose-budget base is origin/<base branch>, not HEAD^1, so it also holds when a caller checks out the PR head Undo: swap the one BASE= line for HEAD^1 ([#136](https://github.com/mark-brannan/.github/pull/136))
+
+### 20261201t082126z
+- no committed test for the prose-budget base step: one would need a new CI job, which this batch adds none of; a throwaway reproduction stands in Undo: add a .test.py and its CI job once Solace agrees the job ([#136](https://github.com/mark-brannan/.github/pull/136))
