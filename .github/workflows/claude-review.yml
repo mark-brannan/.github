@@ -1471,22 +1471,29 @@ jobs:
       # The seeded Stop hook's off switch; see the review job.
       CLAUDE_STOP_COMMIT: off
       # Every refused call in an execution file, for each check's denial step
-      # (mark-brannan/.github#97): the tool error with its call, the
-      # permission denials the result carries, and any hook that denied,
-      # blocked or exited non-zero, with its stderr.
+      # (mark-brannan/.github#97): each tool error, each permission denial the
+      # result carries, and each hook that denied, blocked or exited non-zero.
+      # This log is public, so it withholds what the review's refusal step
+      # withholds (mark-brannan/.github#131): a line names the tool or hook,
+      # never the call's input, and a refusal's own text, which can quote
+      # what it matched, is only read to name guard-private-terms when that
+      # guard refused.
       DENIALS: |
+        def withheld: (if type == "array" then map(.text? // "") | join(" ") else tostring end)
+          | if test("private-terms|blocked term|private detail"; "i")
+            then "guard-private-terms refused it (the term is withheld from this public log)"
+            else "reason withheld from this public log" end;
         ([.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use")
-          | {key: .id, value: {name, input}}] | from_entries) as $calls
+          | {key: .id, value: .name}] | from_entries) as $names
         | ( .[] | select(.type == "user") | .message.content[]?
             | select(type == "object" and .type == "tool_result" and .is_error == true)
-            | ($calls[.tool_use_id] // {}) as $c
-            | "tool error: \($c.name // "?") \($c.input // {} | tostring | .[0:200]) -> \(.content | tostring | .[0:500])" ),
+            | "tool error: \($names[.tool_use_id] // "?") (input withheld) -> \(.content | withheld)" ),
           ( .[] | select(.type == "result") | .permission_denials[]?
-            | "permission denial: \(.tool_name) \(.tool_input | tostring | .[0:200])" ),
+            | "permission denial: \(.tool_name // "?") (input withheld)" ),
           ( .[] | select(.type == "system" and ((.subtype // "") | startswith("hook")))
             | (((.output // "") | tostring) + ((.stdout // "") | tostring)) as $out
             | select(($out | test("\"deny\"|\"block\"")) or ((.exit_code // 0) != 0))
-            | "hook: \(.hook_name // .hook_event // "?") exit \(.exit_code // "?") -> \(($out + ((.stderr // "") | tostring)) | .[0:500])" )
+            | "hook: \(.hook_name // .hook_event // "?") exit \(.exit_code // "?") -> \(($out + ((.stderr // "") | tostring)) | withheld)" )
     permissions:
       contents: read
       pull-requests: write
@@ -1626,7 +1633,7 @@ jobs:
           fields: '{"head_sha":"${{ github.event.pull_request.head.sha }}","tier":"${{ needs.triage.outputs.decision }}"}'
           summary: 'false'
 
-      # Which tool call or hook refused what (mark-brannan/.github#97); the
+      # Which tool or hook refused a call (mark-brannan/.github#97); the
       # filter is DENIALS, in env:. Changes nothing. Same body as arete-check's
       # denial step but for its env, a declared DRY break: a reusable workflow
       # runs in the caller's checkout, so a shared script here would not be
@@ -1723,7 +1730,7 @@ jobs:
           fields: '{"head_sha":"${{ github.event.pull_request.head.sha }}","tier":"${{ needs.triage.outputs.decision }}"}'
           summary: 'false'
 
-      # Which tool call or hook refused what (mark-brannan/.github#97); the
+      # Which tool or hook refused a call (mark-brannan/.github#97); the
       # filter is DENIALS, in env:. Changes nothing. Same body as maxims-check's
       # denial step but for its env, a DRY break declared at maxims-check's.
       - if: always() && steps.arete.outputs.execution_file != ''
