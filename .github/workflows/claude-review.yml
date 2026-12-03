@@ -247,6 +247,9 @@ name: Claude PR Review
 # that run's fixer's). Nothing is reviewed on a comment. The fixer's own
 # replies and conflict comment go out under the workflow token, which starts
 # no workflow, and are not claude[bot]'s, so they start nothing either way.
+# Only a `pull_request_review_comment` run reports on the pull request's head;
+# an `issue_comment` run's checks attach to the default branch's last commit,
+# so a red fixer on the summary path shows there, not on the pull request.
 
 on:
   workflow_call:
@@ -2153,6 +2156,7 @@ jobs:
   # nothing. Only claude[bot]'s comments start it: no other comment adds a
   # thread the plan would take.
   fixer:
+    name: ${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && 'fixer (on a comment)' || 'fixer' }}
     needs: [triage, review]
     if: >-
       always() && (inputs.pr-number != '' ||
