@@ -502,8 +502,47 @@ class ConflictWorkflow(unittest.TestCase):
         self.assertIn("-F force=false", fixer)
 
 
+class CommentWorkflow(unittest.TestCase):
+    WF = (HERE.parents[1] / "workflows" / "claude-review.yml").read_text()
+    FIXER = WF[WF.index("  fixer:\n"):WF.index("  record:\n")]
+
+    def test_an_issue_comment_run_finds_its_pull_request_without_the_pull_request_payload(self):
+        # issue_comment carries no pull_request; each read of it in the fixer
+        # falls back to the target step or the issue, or is one of these.
+        payload_only = {
+            "HEAD_SHA: ${{ github.event.pull_request.head.sha }}",  # target overrides it
+            "PAYLOAD_LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}",  # a fallback
+            "key: claude-review-head-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}",
+        }
+        for line in self.FIXER.splitlines():
+            if "github.event.pull_request." not in line or line.lstrip().startswith("#"):
+                continue
+            if line.strip() in payload_only:
+                continue
+            for expr in line.split("${{")[1:]:
+                if "github.event.pull_request." in expr:
+                    self.assertTrue("steps.target.outputs" in expr or "github.event.issue.number" in expr
+                                    or "inputs.pr-number" in expr, line)
+
+    def test_a_comment_starts_only_the_fixer_and_only_for_claude_bot(self):
+        triage = self.WF.index("  triage:\n")
+        triage_if = self.WF[triage:self.WF.index("runs-on", triage)]
+        self.assertIn("github.event_name != 'issue_comment'", triage_if)
+        self.assertIn("github.event_name != 'pull_request_review_comment'", triage_if)
+        fixer_if = self.FIXER[:self.FIXER.index("runs-on")]
+        for event in ("issue_comment", "pull_request_review_comment"):
+            clause = fixer_if[fixer_if.index(f"github.event_name == '{event}'"):]
+            clause = clause[:clause.index(") ||")]
+            self.assertIn("github.event.comment.user.login == 'claude[bot]'", clause)
+            self.assertIn("github.event.comment.user.type == 'Bot'", clause)
+
+    def test_a_comment_run_never_replaces_a_queued_review(self):
+        group = next(ln for ln in self.WF.splitlines() if ln.startswith("  group: claude-review-"))
+        self.assertIn("format('comment-{0}', github.run_id)", group)
+
+
 class Body(unittest.TestCase):
-    BODY = "Adds a thing.\r\n\r\nHead: 1111111\r\n\r\n## Pencil: none\r\n"
+    BODY ="Adds a thing.\r\n\r\nHead: 1111111\r\n\r\n## Pencil: none\r\n"
 
     def test_the_old_text_is_replaced_and_no_file_changes(self):
         r = Repo({"a.txt": "1\n"})
