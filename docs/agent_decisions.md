@@ -146,3 +146,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261201t122555z
 - fixer: an agent rejection on a file a suggestion changed in this run is left open; script no-op cases stay left (first head's pencil withdrawn on review) Undo: revert ([#139](https://github.com/mark-brannan/.github/pull/139#discussion_r4754015836)) ([#139](https://github.com/mark-brannan/.github/pull/139))
+
+### 20261203t233729z
+- fixer on a comment: only claude[bot]'s comments start it; it runs whole (conflicts and easy); a new easy thread waits for this head's review run to finish; callers follow in their own PRs after this merges Undo: revert in the PR ([#142](https://github.com/mark-brannan/.github/pull/142))
