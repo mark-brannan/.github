@@ -512,7 +512,6 @@ class CommentWorkflow(unittest.TestCase):
         payload_only = {
             "HEAD_SHA: ${{ github.event.pull_request.head.sha }}",  # target overrides it
             "PAYLOAD_LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}",  # a fallback
-            "key: claude-review-head-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}",
         }
         for line in self.FIXER.splitlines():
             if "github.event.pull_request." not in line or line.lstrip().startswith("#"):
@@ -529,12 +528,28 @@ class CommentWorkflow(unittest.TestCase):
         triage_if = self.WF[triage:self.WF.index("runs-on", triage)]
         self.assertIn("github.event_name != 'issue_comment'", triage_if)
         self.assertIn("github.event_name != 'pull_request_review_comment'", triage_if)
-        fixer_if = self.FIXER[:self.FIXER.index("runs-on")]
-        for event in ("issue_comment", "pull_request_review_comment"):
-            clause = fixer_if[fixer_if.index(f"github.event_name == '{event}'"):]
-            clause = clause[:clause.index(") ||")]
-            self.assertIn("github.event.comment.user.login == 'claude[bot]'", clause)
-            self.assertIn("github.event.comment.user.type == 'Bot'", clause)
+        gate = self.WF.index("  comment-gate:\n")
+        gate_if = self.WF[gate:self.WF.index("runs-on", gate)]
+        self.assertIn("github.event.comment.user.login == 'claude[bot]'", gate_if)
+        self.assertIn("github.event.comment.user.type == 'Bot'", gate_if)
+        self.assertIn("github.event_name == 'issue_comment'", gate_if)
+        self.assertIn("github.event_name == 'pull_request_review_comment'", gate_if)
+
+    def test_a_comment_that_would_skip_never_enters_the_fixers_group(self):
+        # The group keeps one pending job: an entrant that then skips could
+        # cancel the pending fixer that does the work. So the review-run gate
+        # is decided before the fixer, in a job it needs.
+        head = self.FIXER[:self.FIXER.index("runs-on")]
+        self.assertIn("comment-gate", head[head.index("needs:"):head.index("if:")])
+        self.assertIn("needs.comment-gate.outputs.go == 'true'", head)
+        self.assertNotIn("github.event.comment", head)
+        self.assertNotIn("actions/cache/restore", self.FIXER)
+        # pr-blockers waits on a check whose name ends in "/ fixer".
+        name = next(ln for ln in head.splitlines() if ln.startswith("    name:"))
+        self.assertEqual(len(name.split("' || '")), 2)
+        for each in name.split("' || '"):
+            self.assertTrue(each.rstrip("' }").endswith("fixer"), name)
+        self.assertIn("'on a comment / fixer'", name)
 
     def test_a_comment_run_never_replaces_a_queued_review(self):
         group = next(ln for ln in self.WF.splitlines() if ln.startswith("  group: claude-review-"))

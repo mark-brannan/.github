@@ -240,7 +240,8 @@ name: Claude PR Review
 #
 # The fixer also runs on a new comment, so a fix lands within minutes of the
 # finding rather than at the next push. A caller that listens to
-# `pull_request_review_comment` and `issue_comment` starts only the fixer, on
+# `pull_request_review_comment` and `issue_comment` starts only the fixer (the
+# `comment-gate` job decides), on
 # the pull request's live head, for a comment `claude[bot]` wrote: the review's
 # summary (the review is done, its threads are up), or a new [easy] thread
 # posted after this head's review run finished (one posted while it runs is
@@ -2109,6 +2110,40 @@ jobs:
           echo "::error::held: arete-check recommends not yet (its comment on the pull request says why). Release: an approving review from the owner, then re-run this job."
           exit 1
 
+  # Whether a comment starts the fixer, decided here, outside the fixer's
+  # concurrency group: there a burst of comments that would skip could cancel
+  # the pending fixer that does the work. claude[bot]'s comments only, as no
+  # other comment adds a thread the plan would take: the review's summary
+  # goes; a new [easy] thread goes only once this head's review run is over,
+  # read from the head the record job saves last. One posted while the run
+  # still goes is that run's fixer's; taken here, a fix committed after the
+  # first thread would leave the rest on an old head.
+  comment-gate:
+    if: >-
+      inputs.pr-number == '' && github.event.action == 'created' &&
+      github.event.comment.user.login == 'claude[bot]' && github.event.comment.user.type == 'Bot' &&
+      ((github.event_name == 'issue_comment' && github.event.issue.pull_request) ||
+       (github.event_name == 'pull_request_review_comment' &&
+        !github.event.comment.in_reply_to_id && contains(github.event.comment.body, '[easy]')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      go: ${{ github.event_name == 'issue_comment' || steps.reviewed.outputs.cache-hit == 'true' }}
+    steps:
+      - if: github.event_name == 'pull_request_review_comment'
+        name: Find whether this head's review run is over
+        id: reviewed
+        uses: actions/cache/restore@v6
+        with:
+          path: .claude-reviewed-head
+          key: claude-review-head-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          lookup-only: true
+
+      - if: github.event_name == 'pull_request_review_comment' && steps.reviewed.outputs.cache-hit != 'true'
+        run: |
+          echo "### Claude fixer: not started (a new thread, and no review run of this head has finished; a running one's fixer takes it)" >> "$GITHUB_STEP_SUMMARY"
+
   # The review's [easy] findings, fixed and committed in one go. It reads only
   # this head's open claude[bot] threads tagged [easy] (critical-review's
   # "Easy." paragraph): a ```suggestion fence is applied by script, a
@@ -2153,19 +2188,14 @@ jobs:
   # head. It shares this job's concurrency group with the review's own
   # fixer, so the two never work one pull request at once, and the second
   # finds the first's threads replied to, or its commit at the head, and does
-  # nothing. Only claude[bot]'s comments start it: no other comment adds a
-  # thread the plan would take.
+  # nothing. Only a comment `comment-gate` lets through starts it, so a
+  # comment that would skip never takes a place in the group. Its check keeps
+  # the `/ fixer` ending pr-blockers waits on.
   fixer:
-    name: ${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && 'fixer (on a comment)' || 'fixer' }}
-    needs: [triage, review]
+    name: ${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && 'on a comment / fixer' || 'fixer' }}
+    needs: [triage, review, comment-gate]
     if: >-
-      always() && (inputs.pr-number != '' ||
-        (github.event_name == 'issue_comment' && github.event.action == 'created' &&
-         github.event.issue.pull_request && github.event.comment.user.login == 'claude[bot]' &&
-         github.event.comment.user.type == 'Bot') ||
-        (github.event_name == 'pull_request_review_comment' && github.event.action == 'created' &&
-         github.event.comment.user.login == 'claude[bot]' && github.event.comment.user.type == 'Bot' &&
-         !github.event.comment.in_reply_to_id && contains(github.event.comment.body, '[easy]')) ||
+      always() && (inputs.pr-number != '' || needs.comment-gate.outputs.go == 'true' ||
         (needs.triage.result == 'success' && needs.review.result != 'cancelled'))
     runs-on: ubuntu-latest
     timeout-minutes: 15  # stand-in until three runs are measured
@@ -2186,20 +2216,6 @@ jobs:
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       FIXER_MODEL: claude-haiku-5-5
     steps:
-      # A new thread is taken only once this head's review run is over, read
-      # from the head the record job saves at its end (after this job). One
-      # posted while the run is still going is that run's fixer's: taken
-      # here, a fix committed after the first thread would leave the rest on
-      # an old head.
-      - if: env.COMMENT == 'true' && github.event_name == 'pull_request_review_comment'
-        name: Find whether this head's review run is over
-        id: reviewed
-        uses: actions/cache/restore@v6
-        with:
-          path: .claude-reviewed-head
-          key: claude-review-head-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
-          lookup-only: true
-
       # With `pr-number`, or on a comment: there is no pull_request event, or
       # only the comment's, so the facts the
       # job reads from it are read here, once, and the skips triage would have
@@ -2211,14 +2227,10 @@ jobs:
         id: target
         env:
           GH_TOKEN: ${{ github.token }}
-          REVIEW_OVER: ${{ steps.reviewed.outputs.cache-hit }}
         run: |
           set -uo pipefail
           skip() { echo "skip=true" >> "$GITHUB_OUTPUT"; echo "### Claude fixer: skipped ($1)" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
           case "$PR" in ''|*[!0-9]*) echo "::error::pr-number must be a pull request number"; exit 1 ;; esac
-          if [ "$GITHUB_EVENT_NAME" = pull_request_review_comment ] && [ "$COMMENT" = true ] && [ "$REVIEW_OVER" != true ]; then
-            skip "a new thread, and no review run of this head has finished; a running one's fixer takes it"
-          fi
           pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR") || { echo "::error::could not read pull request $PR"; exit 1; }
           [ "$(jq -r .state <<<"$pr")" = open ] || skip "the pull request is not open"
           [ "$(jq -r .draft <<<"$pr")" = false ] || skip "draft"
