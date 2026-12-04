@@ -554,6 +554,16 @@ class CommentWorkflow(unittest.TestCase):
         group = next(ln for ln in self.WF.splitlines() if ln.startswith("  group: claude-review-"))
         self.assertIn("format('comment-{0}', github.run_id)", group)
 
+    def test_every_job_a_comment_skips_takes_another_name_there(self):
+        # A newer skipped check must not stand in for a red one of the same
+        # name from the pull request's own run.
+        for job in ("triage", "review", "checks", "arete-hold", "record"):
+            at = self.WF.index(f"\n  {job}:\n")
+            head = self.WF[at:self.WF.index("runs-on", at)]
+            name = next(ln for ln in head.splitlines() if ln.startswith("    name:"))
+            self.assertRegex(name, r"\$\{\{ \(github\.event_name == 'issue_comment' \|\| github\.event_name == "
+                                   r"'pull_request_review_comment'\) && '[^']+ \(not on a comment\)' \|\|", job)
+
 
 class Body(unittest.TestCase):
     BODY = "Adds a thing.\r\n\r\nHead: 1111111\r\n\r\n## Pencil: none\r\n"

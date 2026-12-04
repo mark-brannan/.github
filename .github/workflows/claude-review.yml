@@ -245,7 +245,9 @@ name: Claude PR Review
 # the pull request's live head, for a comment `claude[bot]` wrote: the review's
 # summary (the review is done, its threads are up), or a new [easy] thread
 # posted after this head's review run finished (one posted while it runs is
-# that run's fixer's). Nothing is reviewed on a comment. The fixer's own
+# that run's fixer's). Any top-level comment by claude[bot] counts as the
+# summary, so a repo whose `@claude` workflow replies as claude[bot] pays one
+# fixer job per reply. Nothing is reviewed on a comment. The fixer's own
 # replies and conflict comment go out under the workflow token, which starts
 # no workflow, and are not claude[bot]'s, so they start nothing either way.
 # Only a `pull_request_review_comment` run reports on the pull request's head;
@@ -2071,7 +2073,7 @@ jobs:
   arete-hold:
     needs: [triage, checks]
     if: always() && needs.triage.result != 'skipped'
-    name: "${{ needs.checks.outputs.hold == 'true' && 'held: arete-check says not yet' || needs.checks.outputs.hold == 'broken' && 'held: arete-check output missing or broken' || 'arete-check hold' }}"
+    name: "${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && 'arete-check hold (not on a comment)' || needs.checks.outputs.hold == 'true' && 'held: arete-check says not yet' || needs.checks.outputs.hold == 'broken' && 'held: arete-check output missing or broken' || 'arete-check hold' }}"
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
