@@ -88,6 +88,10 @@ name: Claude PR Review
 #     on:
 #       pull_request:
 #         types: [opened, synchronize, ready_for_review]
+#       pull_request_review_comment:
+#         types: [created]
+#       issue_comment:
+#         types: [created]
 #     permissions:
 #       contents: read
 #       pull-requests: write
@@ -95,6 +99,12 @@ name: Claude PR Review
 #       id-token: write
 #     jobs:
 #       review:
+#         # Any other comment is one skipped job here, not a run of this
+#         # workflow with every job skipped.
+#         if: >-
+#           github.event_name == 'pull_request' ||
+#           (github.event.comment.user.login == 'claude[bot]' &&
+#            (github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request))
 #         uses: mark-brannan/.github/.github/workflows/claude-review.yml@main
 #         secrets:
 #           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -233,6 +243,22 @@ name: Claude PR Review
 # Contents: write there too. A report is never silently lost: without the
 # secrets, or when a report cannot be pushed after three tries, the checks
 # job fails red, saying which, and a re-run (with the secrets passed) pushes it.
+#
+# The fixer also runs on a new comment, so a fix lands within minutes of the
+# finding rather than at the next push. A caller that listens to
+# `pull_request_review_comment` and `issue_comment` starts only the fixer (the
+# `comment-gate` job decides), on
+# the pull request's live head, for a comment `claude[bot]` wrote: the review's
+# summary (the review is done, its threads are up), or a new [easy] thread
+# posted after this head's review run finished (one posted while it runs is
+# that run's fixer's). Any top-level comment by claude[bot] counts as the
+# summary, so a repo whose `@claude` workflow replies as claude[bot] pays one
+# fixer job per reply. Nothing is reviewed on a comment. The fixer's own
+# replies and conflict comment go out under the workflow token, which starts
+# no workflow, and are not claude[bot]'s, so they start nothing either way.
+# Only a `pull_request_review_comment` run reports on the pull request's head;
+# an `issue_comment` run's checks attach to the default branch's last commit,
+# so a red fixer on the summary path shows there, not on the pull request.
 
 on:
   workflow_call:
@@ -323,7 +349,7 @@ on:
         type: boolean
         default: true
       pr-number:
-        description: Start only the fixer's conflict handling on this one pull request, read from the API rather than from a pull_request event, so a caller started by workflow_dispatch or a schedule can use it. Empty (the default) leaves the workflow as it was, driven by the caller's pull_request event. When set, triage, review, checks, arete-hold and record do not run, nothing is reviewed or posted but the fixer's conflict comment, the [easy]-fix part stays off, and a draft, fork, closed or fixer-authored pull request is skipped.
+        description: Start only the fixer's conflict handling on this one pull request, read from the API rather than from a pull_request event, so a caller started by workflow_dispatch or a schedule can use it. Empty (the default) leaves the workflow as it was, driven by the caller's pull_request and comment events. When set, triage, review, checks, arete-hold and record do not run, nothing is reviewed or posted but the fixer's conflict comment, the [easy]-fix part stays off, and a draft, fork, closed or fixer-authored pull request is skipped.
         required: false
         type: string
         default: ''
@@ -354,9 +380,11 @@ env:
 # not one job: triage reads the fingerprint the record job saves at the end.
 # A call with `pr-number` runs only the fixer, so it takes its own group: in
 # the review group it would replace a queued review of the author's newest
-# push, and wait behind a full review.
+# push, and wait behind a full review. A comment's run takes a group of its
+# own for the same reason, one per run so a burst of comments cancels none;
+# its fixer job queues in the fixer's group below.
 concurrency:
-  group: claude-review-${{ inputs.pr-number != '' && format('fix-{0}', inputs.pr-number) || github.event.pull_request.number }}
+  group: claude-review-${{ inputs.pr-number != '' && format('fix-{0}', inputs.pr-number) || (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && format('comment-{0}', github.run_id) || github.event.pull_request.number }}
   cancel-in-progress: false
 
 jobs:
@@ -366,10 +394,16 @@ jobs:
   # seed and substantive-check, whose verdict sets the tier, so the model is
   # chosen after the check and every job behind reads the same outputs.
   triage:
+    # A comment's run skips this job and the three after it. Their checks
+    # take another name there, so a skipped check, newer, never stands in for
+    # a red one of the same name from the pull request's own run.
+    name: ${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && 'triage (not on a comment)' || 'triage' }}
     # Skip drafts, and skip fork pull requests -- forks cannot read the
     # secret, so a run there only produces a red X that means nothing.
     if: >-
       inputs.pr-number == '' &&
+      github.event_name != 'issue_comment' &&
+      github.event_name != 'pull_request_review_comment' &&
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
@@ -1016,6 +1050,7 @@ jobs:
   # it starts on the review's [easy] threads the moment they land; the two
   # checks run beside it in `checks`, never ahead of it.
   review:
+    name: ${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && 'review (not on a comment)' || 'review' }}
     needs: triage
     if: needs.triage.outputs.run == 'true'
     runs-on: ubuntu-latest
@@ -1458,6 +1493,7 @@ jobs:
   # github-actions[bot], are not. Order changes no finding, only when the
   # review's threads land.
   checks:
+    name: ${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && 'checks (not on a comment)' || 'checks' }}
     needs: triage
     if: needs.triage.outputs.checks == 'true'
     runs-on: ubuntu-latest
@@ -2043,7 +2079,7 @@ jobs:
   arete-hold:
     needs: [triage, checks]
     if: always() && needs.triage.result != 'skipped'
-    name: "${{ needs.checks.outputs.hold == 'true' && 'held: arete-check says not yet' || needs.checks.outputs.hold == 'broken' && 'held: arete-check output missing or broken' || 'arete-check hold' }}"
+    name: "${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && 'arete-check hold (not on a comment)' || needs.checks.outputs.hold == 'true' && 'held: arete-check says not yet' || needs.checks.outputs.hold == 'broken' && 'held: arete-check output missing or broken' || 'arete-check hold' }}"
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -2082,6 +2118,40 @@ jobs:
           echo "::error::held: arete-check recommends not yet (its comment on the pull request says why). Release: an approving review from the owner, then re-run this job."
           exit 1
 
+  # Whether a comment starts the fixer, decided here, outside the fixer's
+  # concurrency group: there a burst of comments that would skip could cancel
+  # the pending fixer that does the work. claude[bot]'s comments only, as no
+  # other comment adds a thread the plan would take: the review's summary
+  # goes; a new [easy] thread goes only once this head's review run is over,
+  # read from the head the record job saves last. One posted while the run
+  # still goes is that run's fixer's; taken here, a fix committed after the
+  # first thread would leave the rest on an old head.
+  comment-gate:
+    if: >-
+      inputs.pr-number == '' && github.event.action == 'created' &&
+      github.event.comment.user.login == 'claude[bot]' && github.event.comment.user.type == 'Bot' &&
+      ((github.event_name == 'issue_comment' && github.event.issue.pull_request) ||
+       (github.event_name == 'pull_request_review_comment' &&
+        !github.event.comment.in_reply_to_id && contains(github.event.comment.body, '[easy]')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      go: ${{ github.event_name == 'issue_comment' || steps.reviewed.outputs.cache-hit == 'true' }}
+    steps:
+      - if: github.event_name == 'pull_request_review_comment'
+        name: Find whether this head's review run is over
+        id: reviewed
+        uses: actions/cache/restore@v6
+        with:
+          path: .claude-reviewed-head
+          key: claude-review-head-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          lookup-only: true
+
+      - if: github.event_name == 'pull_request_review_comment' && steps.reviewed.outputs.cache-hit != 'true'
+        run: |
+          echo "### Claude fixer: not started (a new thread, and no review run of this head has finished; a running one's fixer takes it)" >> "$GITHUB_STEP_SUMMARY"
+
   # The review's [easy] findings, fixed and committed in one go. It reads only
   # this head's open claude[bot] threads tagged [easy] (critical-review's
   # "Easy." paragraph): a ```suggestion fence is applied by script, a
@@ -2119,31 +2189,48 @@ jobs:
   # With the `pr-number` input it need not wait: a caller started by
   # workflow_dispatch names the pull request, and only this job's conflict
   # handling runs on it (see the `target` step).
+  #
+  # On a comment (see the header) the job runs whole, conflicts and [easy]
+  # fixes, on the live head read by the `target` step; there is no review in
+  # the run, so it takes whatever [easy] threads the plan finds open on that
+  # head. It shares this job's concurrency group with the review's own
+  # fixer, so the two never work one pull request at once, and the second
+  # finds the first's threads replied to, or its commit at the head, and does
+  # nothing. Only a comment `comment-gate` lets through starts it, so a
+  # comment that would skip never takes a place in the group. Its check keeps
+  # the `/ fixer` ending pr-blockers waits on.
   fixer:
-    needs: [triage, review]
-    if: always() && (inputs.pr-number != '' || (needs.triage.result == 'success' && needs.review.result != 'cancelled'))
+    name: ${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && 'on a comment / fixer' || 'fixer' }}
+    needs: [triage, review, comment-gate]
+    if: >-
+      always() && (inputs.pr-number != '' || needs.comment-gate.outputs.go == 'true' ||
+        (needs.triage.result == 'success' && needs.review.result != 'cancelled'))
     runs-on: ubuntu-latest
     timeout-minutes: 15  # stand-in until three runs are measured
     concurrency:
       # Split like the run group: a call with `pr-number` must not replace a
       # pending fixer holding the easy fixes for the author's newest push.
-      group: claude-fixer-${{ inputs.pr-number != '' && format('fix-{0}', inputs.pr-number) || github.event.pull_request.number }}
+      group: claude-fixer-${{ inputs.pr-number != '' && format('fix-{0}', inputs.pr-number) || github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: write
     env:
       CLAUDE_STOP_COMMIT: off
-      PR: ${{ inputs.pr-number || github.event.pull_request.number }}
+      PR: ${{ inputs.pr-number || github.event.pull_request.number || github.event.issue.number }}
+      # 'true' on a comment's run, which reads the pull request live as a
+      # `pr-number` call does, but runs the [easy] fixes too.
+      COMMENT: ${{ inputs.pr-number == '' && (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       FIXER_MODEL: claude-haiku-5-5
     steps:
-      # Only with `pr-number`: there is no pull_request event, so the facts the
+      # With `pr-number`, or on a comment: there is no pull_request event, or
+      # only the comment's, so the facts the
       # job reads from it are read here, once, and the skips triage would have
       # made (draft, fork) are made here, with a closed pull request. HEAD_SHA is pinned for the steps below, which compare
       # the live head against it; the branch and head reach the expressions
       # through this step's outputs.
-      - if: inputs.pr-number != ''
+      - if: inputs.pr-number != '' || env.COMMENT == 'true'
         name: Resolve the chosen pull request
         id: target
         env:
@@ -2193,7 +2280,7 @@ jobs:
           fi
 
       # Read live. A conflicting branch gets the merge below even with no
-      # review posted; otherwise the job has nothing to do past this step. A
+      # review posted; otherwise, but on a comment, the job has nothing to do past this step. A
       # branch that moved since this run's event is the newer run's to merge.
       - if: steps.app.outputs.run == 'true'
         name: Check whether the branch conflicts with its base
@@ -2219,7 +2306,7 @@ jobs:
           fi
           echo "conflicting=$conflicting" >> "$GITHUB_OUTPUT"
           echo "base=$(jq -r '.base.ref // empty' <<<"$pr")" >> "$GITHUB_OUTPUT"
-          if [ "$POSTED" = true ] || [ "$conflicting" = true ]; then
+          if [ "$POSTED" = true ] || [ "$COMMENT" = true ] || [ "$conflicting" = true ]; then
             echo "go=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -2353,7 +2440,7 @@ jobs:
           execution-file: ${{ steps.conflict-agent.outputs.execution_file }}
           what: claude-fixer
           model: ${{ env.FIXER_MODEL }}
-          pr: ${{ inputs.pr-number || github.event.pull_request.number }}
+          pr: ${{ env.PR }}
           fields: '{"head_sha":"${{ steps.target.outputs.head-sha || github.event.pull_request.head.sha }}","step":"conflicts"}'
 
       # The merge's index back, then fixer.py's check: markers left, a file
@@ -2404,9 +2491,9 @@ jobs:
           echo "ok=false" >> "$GITHUB_OUTPUT"
 
       # This head's [easy] threads, with the suggestion fences applied; what is
-      # left is the agent's. Only behind a review this run posted. After a
-      # merge, a thread on a file the merge changed is not taken.
-      - if: steps.conflict.outputs.go == 'true' && needs.review.outputs.posted == 'true'
+      # left is the agent's. Only behind a review this run posted, or on a
+      # comment. After a merge, a thread on a file the merge changed is not taken.
+      - if: steps.conflict.outputs.go == 'true' && (needs.review.outputs.posted == 'true' || env.COMMENT == 'true')
         name: List this head's easy threads and apply their suggestions
         id: plan
         env:
@@ -2683,8 +2770,8 @@ jobs:
           SCRIPT_SHA: ${{ steps.plan.outputs.script-sha }}
           PLAN_SHA: ${{ steps.plan.outputs.plan-sha }}
           GH_TOKEN: ${{ steps.token.outputs.token }}
-          BRANCH: ${{ github.event.pull_request.head.ref }}
-          TARGET_SHA: ${{ steps.update.outputs.head || github.event.pull_request.head.sha }}
+          BRANCH: ${{ steps.target.outputs.head-ref || github.event.pull_request.head.ref }}
+          TARGET_SHA: ${{ steps.update.outputs.head || steps.target.outputs.head-sha || github.event.pull_request.head.sha }}
           AGENT_RAN: ${{ steps.agent.outputs.execution_file != '' }}
           SKIP: ${{ steps.update.outputs.skip }}
         run: |
@@ -2813,8 +2900,8 @@ jobs:
           execution-file: ${{ steps.agent.outputs.execution_file }}
           what: claude-fixer
           model: ${{ env.FIXER_MODEL }}
-          pr: ${{ github.event.pull_request.number }}
-          fields: '{"head_sha":"${{ github.event.pull_request.head.sha }}"}'
+          pr: ${{ env.PR }}
+          fields: '{"head_sha":"${{ steps.target.outputs.head-sha || github.event.pull_request.head.sha }}"}'
 
       - if: always() && hashFiles('headless-run.jsonl') != ''
         uses: actions/upload-artifact@v7.0.2
@@ -2829,6 +2916,7 @@ jobs:
   # two jobs cannot upload one name, so each job uploads its own rows as
   # headless-run-<job> and this job joins them.
   record:
+    name: ${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && 'record (not on a comment)' || 'record' }}
     needs: [triage, review, checks, fixer]
     if: always() && needs.triage.outputs.run == 'true'
     runs-on: ubuntu-latest
