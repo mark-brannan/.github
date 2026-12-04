@@ -1,0 +1,60 @@
+name: outside-actions-pinned
+
+# A tag on someone else's action can be moved to new code at any time, and
+# that code runs with whatever the job holds: an App key, an OAuth token, a
+# write token. A full commit SHA cannot move. So every outside action is
+# pinned to one, with its version in a trailing comment:
+#
+#   uses: astral-sh/setup-uv@<40 hex> # v5.4.1
+#
+# Outside means any owner but mark-brannan, actions and github. Ours stay on
+# @main (README: nothing of ours is ever pinned); GitHub's own are the
+# platform we already trust. Dependabot bumps a SHA pin and its comment
+# together, and Mergify merges the bump on a green gate, so a pin costs no
+# upkeep.
+#
+# It reads every workflow under .github/workflows and every action.yml or
+# action.yaml in the tree, not only the PR's lines, so an unpinned action
+# already on main fails too: a caller pins what it has when it adds this.
+# `docker://` images are out of scope: ok does not cover them. Callers list
+# it in their ci-gate `needs`. Seconds per push.
+#
+#   outside-actions-pinned:
+#     uses: mark-brannan/.github/.github/workflows/outside-actions-pinned.yml@main
+#
+# The caller's dependabot.yml also carries a `github-actions` entry, or its
+# pins never move.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  pinned:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Every outside action is pinned to a commit SHA
+        run: |
+          set -u
+          # Actions runs this under bash -e; a grep that matches nothing
+          # exits 1, so the pipeline is allowed to come up empty.
+          q="[\"']?"
+          use="^\s*-?\s*uses:\s*${q}[A-Za-z0-9_.-]+/[^@]+@"
+          hits=$( { grep -rnE --include='*.yml' --include='*.yaml' "$use" .github/workflows 2>/dev/null; \
+                    find . -path ./.git -prune -o \( -name action.yml -o -name action.yaml \) -print0 \
+                      | xargs -0 -r grep -HnE "$use"; } \
+            | grep -vE "uses:\s*${q}(mark-brannan|actions|github)/" \
+            | grep -vE "uses:\s*${q}[A-Za-z0-9_.-]+/[^@#]+@[0-9a-f]{40}([\"']|[[:space:]]|\$)" || true)
+          if [ -n "$hits" ]; then
+            echo "$hits" | while IFS= read -r h; do
+              rest=${h#*:}
+              echo "::error file=${h%%:*},line=${rest%%:*}::outside action not pinned to a full commit SHA: ${rest#*:}"
+            done
+            exit 1
+          fi
+          echo "ok: every outside action is pinned"
