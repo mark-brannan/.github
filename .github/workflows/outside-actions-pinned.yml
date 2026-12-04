@@ -38,12 +38,13 @@ jobs:
           set -u
           # Actions runs this under bash -e; a grep that matches nothing
           # exits 1, so the pipeline is allowed to come up empty.
-          hits=$(grep -rnE '^\s*-?\s*uses:\s*[A-Za-z0-9_.-]+/[^@]+@' .github/workflows .github/actions 2>/dev/null \
+          hits=$(grep -rnE --include='*.yml' --include='*.yaml' '^\s*-?\s*uses:\s*[A-Za-z0-9_.-]+/[^@]+@' .github/workflows .github/actions 2>/dev/null \
             | grep -vE 'uses:\s*(mark-brannan|actions|github)/' \
             | grep -vE '@[0-9a-f]{40}([[:space:]]|$)' || true)
           if [ -n "$hits" ]; then
             echo "$hits" | while IFS= read -r h; do
-              echo "::error file=${h%%:*}::outside action not pinned to a full commit SHA: ${h#*:*:}"
+              rest=${h#*:}
+              echo "::error file=${h%%:*},line=${rest%%:*}::outside action not pinned to a full commit SHA: ${rest#*:}"
             done
             exit 1
           fi
