@@ -520,8 +520,7 @@ class CommentWorkflow(unittest.TestCase):
                 continue
             for expr in line.split("${{")[1:]:
                 if "github.event.pull_request." in expr:
-                    self.assertTrue("steps.target.outputs" in expr or "github.event.issue.number" in expr
-                                    or "inputs.pr-number" in expr, line)
+                    self.assertTrue("steps.target.outputs" in expr or "github.event.issue.number" in expr, line)
 
     def test_a_comment_starts_only_the_fixer_and_only_for_claude_bot(self):
         triage = self.WF.index("  triage:\n")
@@ -557,7 +556,7 @@ class CommentWorkflow(unittest.TestCase):
 
 
 class Body(unittest.TestCase):
-    BODY ="Adds a thing.\r\n\r\nHead: 1111111\r\n\r\n## Pencil: none\r\n"
+    BODY = "Adds a thing.\r\n\r\nHead: 1111111\r\n\r\n## Pencil: none\r\n"
 
     def test_the_old_text_is_replaced_and_no_file_changes(self):
         r = Repo({"a.txt": "1\n"})
