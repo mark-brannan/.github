@@ -49,7 +49,7 @@ jobs:
                     find . -path ./.git -prune -o \( -name action.yml -o -name action.yaml \) -print0 \
                       | xargs -0 -r grep -HnE "$use"; } \
             | grep -vE "uses:\s*${q}(mark-brannan|actions|github)/" \
-            | grep -vE "uses:\s*${q}[A-Za-z0-9_.-]+/[^@#]+@[0-9a-f]{40}(${q}|[[:space:]]|\$)" || true)
+            | grep -vE "uses:\s*${q}[A-Za-z0-9_.-]+/[^@#]+@[0-9a-f]{40}([\"']|[[:space:]]|\$)" || true)
           if [ -n "$hits" ]; then
             echo "$hits" | while IFS= read -r h; do
               rest=${h#*:}
