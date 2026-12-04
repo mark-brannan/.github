@@ -152,3 +152,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261204t000946z
 - any top-level claude[bot] comment counts as the review summary for the comment-event fixer; a repo with an @claude workflow pays one fixer job per reply Undo: gate issue_comment on a summary marker written by the review job ([#142](https://github.com/mark-brannan/.github/pull/142))
+
+### 20261204t112025z
+- GitHub's own actions/* and github/* exempt from SHA pinning ([#143](https://github.com/mark-brannan/.github/pull/143))
