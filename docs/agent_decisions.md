@@ -155,3 +155,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261204t112025z
 - GitHub's own actions/* and github/* exempt from SHA pinning ([#143](https://github.com/mark-brannan/.github/pull/143))
+
+### 20261204t112028z
+- outside-actions-pinned reads the whole tree, not only added lines ([#143](https://github.com/mark-brannan/.github/pull/143))
