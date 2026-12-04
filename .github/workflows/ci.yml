@@ -44,6 +44,12 @@ jobs:
       contents: read
     uses: ./.github/workflows/nonempty-diff.yml
 
+  # Every outside action pinned to a commit SHA -- see outside-actions-pinned.yml.
+  outside-actions-pinned:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/outside-actions-pinned.yml
+
   # The title is the squash commit's subject -- see pr-title.yml.
   pr-title:
     permissions:
@@ -166,7 +172,7 @@ jobs:
   # The single required status check. `always()` lets it evaluate when a
   # dependency failed or was skipped instead of inheriting the skip.
   ci-gate:
-    needs: [nonempty, pr-title, secret-scan, complexity-tests, coverage-tests, headless-run-cost-tests, easy-fixes-tests, duplication-tests, golden-diff-tests, show-dont-tell-tests, review-metrics-tests, conflict-latency-tests]
+    needs: [nonempty, outside-actions-pinned, pr-title, secret-scan, complexity-tests, coverage-tests, headless-run-cost-tests, easy-fixes-tests, duplication-tests, golden-diff-tests, show-dont-tell-tests, review-metrics-tests, conflict-latency-tests]
     if: always()
     permissions: {}
     uses: ./.github/workflows/ci-gate.yml

@@ -1,0 +1,48 @@
+name: outside-actions-pinned
+
+# A tag on someone else's action can be moved to new code at any time, and
+# that code runs with whatever the job holds: an App key, an OAuth token, a
+# write token. A full commit SHA cannot move. So every outside action is
+# pinned to one, with its version in a trailing comment:
+#
+#   uses: astral-sh/setup-uv@<40 hex> # v5.4.1
+#
+# Outside means any owner but mark-brannan, actions and github. Ours stay on
+# @main (README: nothing of ours is ever pinned); GitHub's own are the
+# platform we already trust. Dependabot bumps a SHA pin and its comment
+# together, and Mergify merges the bump on a green gate, so a pin costs no
+# upkeep.
+#
+# It reads the caller's whole tree, not only the PR's lines, so an unpinned
+# action already on main fails too: a caller pins what it has when it adds
+# this. Callers list it in their ci-gate `needs`. Seconds per push.
+#
+#   outside-actions-pinned:
+#     uses: mark-brannan/.github/.github/workflows/outside-actions-pinned.yml@main
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  pinned:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Every outside action is pinned to a commit SHA
+        run: |
+          set -uo pipefail
+          hits=$(grep -rnE '^\s*-?\s*uses:\s*[A-Za-z0-9_.-]+/[^@]+@' .github/workflows .github/actions 2>/dev/null \
+            | grep -vE 'uses:\s*(mark-brannan|actions|github)/' \
+            | grep -vE '@[0-9a-f]{40}([[:space:]]|$)')
+          if [ -n "$hits" ]; then
+            echo "$hits" | while IFS= read -r h; do
+              echo "::error file=${h%%:*}::outside action not pinned to a full commit SHA: ${h#*:*:}"
+            done
+            exit 1
+          fi
+          echo "ok: every outside action is pinned"

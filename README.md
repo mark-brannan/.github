@@ -11,6 +11,7 @@ workflows; the substance lives here, once.
 | `.github/workflows/claude-review.yml` | `uses: mark-brannan/.github/.github/workflows/claude-review.yml@main`; labels `review:skip` and `review:deep` override its triage |
 | `.github/workflows/conflict-sweep.yml` | `uses: mark-brannan/.github/.github/workflows/conflict-sweep.yml@main`; hands conflicting PRs to the fixer |
 | `.github/workflows/nonempty-diff.yml` | `uses: mark-brannan/.github/.github/workflows/nonempty-diff.yml@main`; fails an empty PR and any PR that adds a line starting with a tab; files exempt from the tab check are listed in `.github/config/no-tabs-allowlist.txt` |
+| `.github/workflows/outside-actions-pinned.yml` | `uses: mark-brannan/.github/.github/workflows/outside-actions-pinned.yml@main` in ci-gate's `needs`; fails on any outside action (owner not `mark-brannan`, `actions` or `github`) not pinned to a full commit SHA |
 | `.github/workflows/pin-bump-alone.yml` | `uses: mark-brannan/.github/.github/workflows/pin-bump-alone.yml@main`; label `pin-bump-mixed-ok` lets it through |
 | `.github/workflows/complexity.yml` | `uses: mark-brannan/.github/.github/workflows/complexity.yml@main`, with `pull-requests: write`, outside `ci-gate`'s needs; posts each touched function's complexity change as a PR comment, never a gate |
 | `.github/workflows/coverage.yml` | `uses: mark-brannan/.github/.github/workflows/coverage.yml@main` from a job that `needs` the tests job, with `actions: read` and `pull-requests: write`, outside `ci-gate`'s needs; the tests job uploads a Cobertura `coverage` artifact; posts the coverage of changed lines as a PR comment, never a gate |
@@ -41,8 +42,9 @@ The required status
 check everywhere is `ci-gate / gate`, and the branch rulesets are applied
 through the API, not stored here.
 
-**Nothing here is ever pinned — every `uses:` line stays on `@main`,
-deliberately, permanently, at every hop.** This was tried once for
+**Nothing of ours is ever pinned — every `uses:` line naming a
+`mark-brannan/` workflow or action stays on `@main`, deliberately,
+permanently, at every hop.** This was tried once for
 `prose-budget`, two hops deep: consumers pinned this repository's `@v1`, and
 `prose-budget.yml` in turn pinned an immutable `mark-brannan/dotfiles` tag
 for its engine, because that one workflow reaches outside this repository for
@@ -54,6 +56,14 @@ remembered and rebumped, cost more than the risk it guarded against ever
 materialized. A fix or a break in any workflow here — or in the
 engine it fetches — reaches every consumer on its next run; that propagation
 is the point of this repository existing, not reviewed promotion.
+
+**Every outside action is pinned to a full commit SHA**, with its version in
+a trailing comment: `uses: astral-sh/setup-uv@<40 hex> # v5.4.1`. Outside
+means any owner but `mark-brannan`, `actions` and `github`. A moved tag runs
+someone else's code with the job's secrets, and a pin costs nothing to keep:
+Dependabot bumps the SHA and its comment together, and Mergify merges the
+bump once the gate is green. `outside-actions-pinned.yml` fails a pull
+request whose tree holds an unpinned one.
 
 Nothing under `profile/`, deliberately: this repository's name gives it
 account-wide defaults, and a profile page isn't one of the things meant to
