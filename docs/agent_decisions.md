@@ -158,3 +158,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261204t112028z
 - outside-actions-pinned reads the whole tree, not only added lines ([#143](https://github.com/mark-brannan/.github/pull/143))
+
+### 20261204t112032z
+- release-please-action pinned to v5.0.0 (45996ed) ([#143](https://github.com/mark-brannan/.github/pull/143))
