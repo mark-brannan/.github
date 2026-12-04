@@ -99,6 +99,12 @@ name: Claude PR Review
 #       id-token: write
 #     jobs:
 #       review:
+#         # Any other comment is one skipped job here, not a run of this
+#         # workflow with every job skipped.
+#         if: >-
+#           github.event_name == 'pull_request' ||
+#           (github.event.comment.user.login == 'claude[bot]' &&
+#            (github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request))
 #         uses: mark-brannan/.github/.github/workflows/claude-review.yml@main
 #         secrets:
 #           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
