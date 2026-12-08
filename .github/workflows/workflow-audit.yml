@@ -76,5 +76,7 @@ jobs:
             "$image" \
             --config "/repo/$config" \
             --format github \
-            --min-severity medium \
-            .
+            . || rc=$?
+          # Exit code is the worst finding: 10 unknown, 11 informational,
+          # 12 low annotate and gate nothing; 13 medium and 14 high fail.
+          case "${rc:-0}" in 0|10|11|12) ;; *) exit "$rc" ;; esac
