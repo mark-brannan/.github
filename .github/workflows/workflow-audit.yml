@@ -1,0 +1,80 @@
+name: workflow-audit
+
+# Runs zizmor over the caller's GitHub Actions setup: workflows, composite
+# actions and dependabot.yml. It looks for the ways a public repo's CI gets
+# turned against it: untrusted PR or comment text interpolated into a
+# script, pull_request_target or workflow_run checking out untrusted code,
+# tokens granted more than a job needs, credentials left on disk for a later
+# step, and actions with a known advisory.
+#
+# Fails on medium severity and above. Lower findings show as annotations on
+# the run and gate nothing.
+#
+# Rules and thresholds are in .github/config/zizmor.yml in this repository.
+# That file turns SHA pinning off (docs/decisions.md). A caller with a real
+# reason to differ passes its own file as `config`. One finding that is
+# accepted on purpose is silenced where it sits, with an inline
+# `# zizmor: ignore[<rule>]` and a comment saying why.
+#
+# zizmor's version is pinned in docker/zizmor/Dockerfile, a single FROM
+# line that is never built, so Dependabot has a manifest to bump (same as
+# secret-scan.yml's scanners).
+#
+#     jobs:
+#       workflow-audit:
+#         permissions:
+#           contents: read
+#         uses: mark-brannan/.github/.github/workflows/workflow-audit.yml@main
+
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: zizmor config, relative to the caller's root; omit for this repository's shared one
+        required: false
+        type: string
+        default: ''
+      ref:
+        description: Ref of mark-brannan/.github to take the pin and shared config from
+        required: false
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  zizmor:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The checkout above is the caller's repo (workflow_call runs in the
+      # caller's context); the pin and the shared config live here.
+      - uses: actions/checkout@v7
+        with:
+          repository: mark-brannan/.github
+          ref: ${{ inputs.ref }}
+          sparse-checkout: |
+            docker/zizmor
+            .github/config
+          path: .workflow-audit
+          persist-credentials: false
+      - name: zizmor
+        env:
+          CONFIG: ${{ inputs.config }}
+          # Read-only; the online audits use it to look up advisories and
+          # tags for the actions the workflows call.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="$(grep -m1 '^FROM ' .workflow-audit/docker/zizmor/Dockerfile | awk '{print $2}')"
+          config="${CONFIG:-.workflow-audit/.github/config/zizmor.yml}"
+          docker run --rm -v "$PWD:/repo:ro" -w /repo -e GH_TOKEN \
+            "$image" \
+            --config "/repo/$config" \
+            --format github \
+            --min-severity medium \
+            .

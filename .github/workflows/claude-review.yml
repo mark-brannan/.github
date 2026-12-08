@@ -1812,6 +1812,7 @@ jobs:
           private-key: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
           owner: mark-brannan
           repositories: claude_prompts_scratch
+          permission-contents: write
 
       # Each report at state/global/review-metrics/reports/<repo>/pr-<n>/
       # <head8>-<check>.md, through the contents API, so GitHub signs the
@@ -2603,7 +2604,7 @@ jobs:
       # which says so.
       - if: "!cancelled() && ((steps.plan.outcome == 'success' && steps.plan.outputs.threads > 0) || steps.resolved.outputs.ok == 'true')"
         id: token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@v3 # zizmor: ignore[github-app] scoping it is a card: its pushes may touch workflow files
         with:
           app-id: ${{ secrets.AGENT_BOT_APP_ID }}
           private-key: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
