@@ -42,7 +42,8 @@ check everywhere is `ci-gate / gate`, and the branch rulesets are applied
 through the API, not stored here.
 
 **Nothing here is ever pinned — every `uses:` line stays on `@main`,
-deliberately, permanently, at every hop.** This was tried once for
+deliberately, permanently, at every hop.** The ruling and its later limits are in
+[`docs/decisions.md`](docs/decisions.md). This was tried once for
 `prose-budget`, two hops deep: consumers pinned this repository's `@v1`, and
 `prose-budget.yml` in turn pinned an immutable `mark-brannan/dotfiles` tag
 for its engine, because that one workflow reaches outside this repository for
