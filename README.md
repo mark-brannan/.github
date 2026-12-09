@@ -10,6 +10,7 @@ workflows; the substance lives here, once.
 | `.github/workflows/ci-gate.yml` | `uses: mark-brannan/.github/.github/workflows/ci-gate.yml@main` from a job named `ci-gate` |
 | `.github/workflows/claude-review.yml` | `uses: mark-brannan/.github/.github/workflows/claude-review.yml@main`; labels `review:skip` and `review:deep` override its triage |
 | `.github/workflows/conflict-sweep.yml` | `uses: mark-brannan/.github/.github/workflows/conflict-sweep.yml@main`; hands conflicting PRs to the fixer |
+| `.github/workflows/pr-labels.yml` | `uses: mark-brannan/.github/.github/workflows/pr-labels.yml@main`; holds `Has Conflict` and `fixup-hard` on PRs |
 | `.github/workflows/nonempty-diff.yml` | `uses: mark-brannan/.github/.github/workflows/nonempty-diff.yml@main`; fails an empty PR and any PR that adds a line starting with a tab; files exempt from the tab check are listed in `.github/config/no-tabs-allowlist.txt` |
 | `.github/workflows/pin-bump-alone.yml` | `uses: mark-brannan/.github/.github/workflows/pin-bump-alone.yml@main`; label `pin-bump-mixed-ok` lets it through |
 | `.github/workflows/complexity.yml` | `uses: mark-brannan/.github/.github/workflows/complexity.yml@main`, with `pull-requests: write`, outside `ci-gate`'s needs; posts each touched function's complexity change as a PR comment, never a gate |
@@ -42,7 +43,8 @@ check everywhere is `ci-gate / gate`, and the branch rulesets are applied
 through the API, not stored here.
 
 **Nothing here is ever pinned — every `uses:` line stays on `@main`,
-deliberately, permanently, at every hop.** This was tried once for
+deliberately, permanently, at every hop.** The ruling and its later limits are in
+[`docs/decisions.md`](docs/decisions.md). This was tried once for
 `prose-budget`, two hops deep: consumers pinned this repository's `@v1`, and
 `prose-budget.yml` in turn pinned an immutable `mark-brannan/dotfiles` tag
 for its engine, because that one workflow reaches outside this repository for
