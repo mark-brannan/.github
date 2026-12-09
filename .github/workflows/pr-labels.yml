@@ -94,7 +94,7 @@ jobs:
       # Never a ref a caller passes in, which would run a pull request's code
       # with the App's token.
       - if: github.repository != 'mark-brannan/.github'
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: mark-brannan/.github
           ref: main
