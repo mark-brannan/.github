@@ -35,9 +35,9 @@ query($owner: String!, $name: String!, $after: String) {
         number isDraft mergeable baseRefName
         author { login }
         labels(first: 50) { nodes { name } }
-        reviewThreads(first: 100) { nodes { isResolved } }
+        reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
         latestOpinionatedReviews(first: 50) { nodes { state } }
-        commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+        commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes {
           __typename
           ... on CheckRun { name conclusion }
           ... on StatusContext { context state }
@@ -77,21 +77,31 @@ def read(repo, tries=6, wait=10):
     return prs
 
 
+def contexts(pr):
+    rollup = (pr["commits"]["nodes"] or [{}])[0].get("commit", {}).get("statusCheckRollup") or {}
+    return rollup.get("contexts") or {}
+
+
 def checks(pr):
-    nodes = (pr["commits"]["nodes"] or [{}])[0].get("commit", {}).get("statusCheckRollup") or {}
     out = {}
-    for c in (nodes.get("contexts") or {}).get("nodes", []):
-        if c["__typename"] == "CheckRun":
-            out[c["name"]] = c["conclusion"] or "PENDING"
-        else:
-            out[c["context"]] = c["state"]
+    for c in contexts(pr).get("nodes", []):
+        key, val = (c["name"], c["conclusion"] or "PENDING") if c["__typename"] == "CheckRun" else (c["context"], c["state"])
+        if out.get(key) not in RED:  # two runs with one name: a green one never hides a red one
+            out[key] = val
     return out
+
+
+def truncated(pr):
+    """More threads or checks than one page holds: judged unseen, so not done."""
+    return (pr["reviewThreads"].get("pageInfo", {}).get("hasNextPage")
+            or contexts(pr).get("pageInfo", {}).get("hasNextPage"))
 
 
 def fixup_done(pr):
     labels = {l["name"] for l in pr["labels"]["nodes"]}
     ran = checks(pr)
-    return (pr["baseRefName"] == "main"
+    return (not truncated(pr)
+            and pr["baseRefName"] == "main"
             and not pr["isDraft"]
             and pr["mergeable"] == "MERGEABLE"
             and (pr["author"] or {}).get("login") != "dependabot"
@@ -129,7 +139,10 @@ def main(argv):
     for number, verb, label in plan(read(repo)):
         print(f"#{number}: {verb} {label}{' (dry run)' if dry else ''}")
         if not dry:
-            apply(repo, number, verb, label)
+            try:
+                apply(repo, number, verb, label)
+            except subprocess.CalledProcessError as e:
+                print(f"::warning::#{number}: {verb} {label} failed: {e.stderr.strip()}")
 
 
 if __name__ == "__main__":

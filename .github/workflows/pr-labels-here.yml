@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   labels:
-    if: github.event_name != 'pull_request' || github.event.label.name != 'Has Conflict'
+    if: (github.event_name != 'pull_request' || github.event.label.name != 'Has Conflict') && !github.event.pull_request.head.repo.fork
     permissions:
       contents: read
       pull-requests: write

@@ -39,7 +39,7 @@ name: PR labels
 #     contents: read
 #   jobs:
 #     labels:
-#       if: github.event_name != 'pull_request' || github.event.label.name != 'Has Conflict'
+#       if: (github.event_name != 'pull_request' || github.event.label.name != 'Has Conflict') && !github.event.pull_request.head.repo.fork
 #       permissions:
 #         contents: read
 #         pull-requests: write
@@ -102,7 +102,7 @@ jobs:
           sparse-checkout: .github/scripts/pr_labels.py
           sparse-checkout-cone-mode: false
       - if: github.repository == 'mark-brannan/.github'
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           path: shared
           sparse-checkout: .github/scripts/pr_labels.py
