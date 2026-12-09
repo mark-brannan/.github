@@ -1,0 +1,106 @@
+name: PR labels
+
+# Shared by every repository: holds `Has Conflict` and `fixup-hard` on open
+# pull requests in the state .github/scripts/pr_labels.py describes. This was
+# two Mergify pull_request_rules; Mergify retires that format (Workflow
+# Automation) on 2027-12-31 and names GitHub Actions as its home.
+#
+# Labels are written with the agent App's token, not GITHUB_TOKEN: a label
+# GITHUB_TOKEN adds starts no workflow, and the conflict sweep wakes on
+# `Has Conflict` going on. Without the App secrets it falls back to
+# GITHUB_TOKEN, and the sweep then waits for its next push-to-main run.
+#
+# Mergify re-read a pull request on any event, including a review thread being
+# resolved. GitHub Actions has no event for that, so the caller's schedule is
+# the backstop: a resolved thread clears `fixup-hard` by the next scheduled run.
+#
+# Cost per run: one GraphQL read per 50 open pull requests (more while GitHub
+# works out mergeability, 10 s apart, at most six) and one call per label
+# change; about 15 s on one runner, drawing on the account's concurrent-job
+# cap. A concurrency group per repository keeps one run at a time.
+#
+# Caller (`.github/workflows/pr-labels.yml` in each repository):
+#
+#   name: PR labels
+#   on:
+#     push:
+#       branches: [main]
+#     pull_request:
+#       types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled, converted_to_draft]
+#     pull_request_review:
+#       types: [submitted, dismissed]
+#     workflow_run:
+#       workflows: [CI, secret-scan]   # this repository's own names for them
+#       types: [completed]
+#     schedule:
+#       - cron: "17 * * * *"
+#     workflow_dispatch:
+#   permissions:
+#     contents: read
+#   jobs:
+#     labels:
+#       if: github.event_name != 'pull_request' || github.event.label.name != 'Has Conflict'
+#       permissions:
+#         contents: read
+#         pull-requests: write
+#         issues: write
+#       uses: mark-brannan/.github/.github/workflows/pr-labels.yml@main
+#       secrets:
+#         AGENT_BOT_APP_ID: ${{ secrets.AGENT_BOT_APP_ID }}
+#         AGENT_BOT_PRIVATE_KEY: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
+#
+# `workflow_run` is what notices a check finishing: list the workflows that
+# post `ci-gate / gate` and any other check that can go red. A repository that
+# names none still converges, by the schedule.
+
+on:
+  workflow_call:
+    secrets:
+      AGENT_BOT_APP_ID:
+        required: false
+      AGENT_BOT_PRIVATE_KEY:
+        required: false
+    inputs:
+      dry-run:
+        description: Print the label changes without making them
+        type: boolean
+        default: false
+      shared-ref:
+        description: The ref of mark-brannan/.github whose script runs; a branch, to try a change to it
+        type: string
+        default: main
+
+concurrency:
+  group: pr-labels-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  labels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HAS_APP: ${{ secrets.AGENT_BOT_APP_ID != '' }}
+    steps:
+      - id: token
+        if: env.HAS_APP == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.AGENT_BOT_APP_ID }}
+          private-key: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
+      - uses: actions/checkout@v6
+        with:
+          repository: mark-brannan/.github
+          ref: ${{ inputs.shared-ref }}
+          path: shared
+          sparse-checkout: .github/scripts/pr_labels.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ steps.token.outputs.token || github.token }}
+          DRY: ${{ inputs.dry-run && '--dry-run' || '' }}
+        run: python3 -I shared/.github/scripts/pr_labels.py "$GITHUB_REPOSITORY" $DRY
