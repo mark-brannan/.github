@@ -503,6 +503,69 @@ class ConflictWorkflow(unittest.TestCase):
         self.assertIn("-F force=false", fixer)
 
 
+class CommentWorkflow(unittest.TestCase):
+    WF = (HERE.parents[1] / "workflows" / "claude-review.yml").read_text()
+    FIXER = WF[WF.index("  fixer:\n"):WF.index("  record:\n")]
+
+    def test_an_issue_comment_run_finds_its_pull_request_without_the_pull_request_payload(self):
+        # issue_comment carries no pull_request; each read of it in the fixer
+        # falls back to the target step or the issue, or is one of these.
+        payload_only = {
+            "HEAD_SHA: ${{ github.event.pull_request.head.sha }}",  # target overrides it
+            "PAYLOAD_LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}",  # a fallback
+        }
+        for line in self.FIXER.splitlines():
+            if "github.event.pull_request." not in line or line.lstrip().startswith("#"):
+                continue
+            if line.strip() in payload_only:
+                continue
+            for expr in line.split("${{")[1:]:
+                if "github.event.pull_request." in expr:
+                    self.assertTrue("steps.target.outputs" in expr or "github.event.issue.number" in expr, line)
+
+    def test_a_comment_starts_only_the_fixer_and_only_for_claude_bot(self):
+        triage = self.WF.index("  triage:\n")
+        triage_if = self.WF[triage:self.WF.index("runs-on", triage)]
+        self.assertIn("github.event_name != 'issue_comment'", triage_if)
+        self.assertIn("github.event_name != 'pull_request_review_comment'", triage_if)
+        gate = self.WF.index("  comment-gate:\n")
+        gate_if = self.WF[gate:self.WF.index("runs-on", gate)]
+        self.assertIn("github.event.comment.user.login == 'claude[bot]'", gate_if)
+        self.assertIn("github.event.comment.user.type == 'Bot'", gate_if)
+        self.assertIn("github.event_name == 'issue_comment'", gate_if)
+        self.assertIn("github.event_name == 'pull_request_review_comment'", gate_if)
+
+    def test_a_comment_that_would_skip_never_enters_the_fixers_group(self):
+        # The group keeps one pending job: an entrant that then skips could
+        # cancel the pending fixer that does the work. So the review-run gate
+        # is decided before the fixer, in a job it needs.
+        head = self.FIXER[:self.FIXER.index("runs-on")]
+        self.assertIn("comment-gate", head[head.index("needs:"):head.index("if:")])
+        self.assertIn("needs.comment-gate.outputs.go == 'true'", head)
+        self.assertNotIn("github.event.comment", head)
+        self.assertNotIn("actions/cache/restore", self.FIXER)
+        # pr-blockers waits on a check whose name ends in "/ fixer".
+        name = next(ln for ln in head.splitlines() if ln.startswith("    name:"))
+        self.assertEqual(len(name.split("' || '")), 2)
+        for each in name.split("' || '"):
+            self.assertTrue(each.rstrip("' }").endswith("fixer"), name)
+        self.assertIn("'on a comment / fixer'", name)
+
+    def test_a_comment_run_never_replaces_a_queued_review(self):
+        group = next(ln for ln in self.WF.splitlines() if ln.startswith("  group: claude-review-"))
+        self.assertIn("format('comment-{0}', github.run_id)", group)
+
+    def test_every_job_a_comment_skips_takes_another_name_there(self):
+        # A newer skipped check must not stand in for a red one of the same
+        # name from the pull request's own run.
+        for job in ("triage", "review", "checks", "arete-hold", "record"):
+            at = self.WF.index(f"\n  {job}:\n")
+            head = self.WF[at:self.WF.index("runs-on", at)]
+            name = next(ln for ln in head.splitlines() if ln.startswith("    name:"))
+            self.assertRegex(name, r"\$\{\{ \(github\.event_name == 'issue_comment' \|\| github\.event_name == "
+                                   r"'pull_request_review_comment'\) && '[^']+ \(not on a comment\)' \|\|", job)
+
+
 class Body(unittest.TestCase):
     BODY = "Adds a thing.\r\n\r\nHead: 1111111\r\n\r\n## Pencil: none\r\n"
 
