@@ -65,10 +65,6 @@ on:
         description: Print the label changes without making them
         type: boolean
         default: false
-      shared-ref:
-        description: The ref of mark-brannan/.github whose script runs; a branch, to try a change to it
-        type: string
-        default: main
 
 concurrency:
   group: pr-labels-${{ github.repository }}
@@ -93,10 +89,21 @@ jobs:
         with:
           app-id: ${{ secrets.AGENT_BOT_APP_ID }}
           private-key: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
-      - uses: actions/checkout@v6
+      # The script from main, except in this repository, where the run's own
+      # checkout carries it: a pull request that changes it tries the change.
+      # Never a ref a caller passes in, which would run a pull request's code
+      # with the App's token.
+      - if: github.repository != 'mark-brannan/.github'
+        uses: actions/checkout@v6
         with:
           repository: mark-brannan/.github
-          ref: ${{ inputs.shared-ref }}
+          ref: main
+          path: shared
+          sparse-checkout: .github/scripts/pr_labels.py
+          sparse-checkout-cone-mode: false
+      - if: github.repository == 'mark-brannan/.github'
+        uses: actions/checkout@v6
+        with:
           path: shared
           sparse-checkout: .github/scripts/pr_labels.py
           sparse-checkout-cone-mode: false

@@ -30,5 +30,3 @@ jobs:
     secrets:
       AGENT_BOT_APP_ID: ${{ secrets.AGENT_BOT_APP_ID }}
       AGENT_BOT_PRIVATE_KEY: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
-    with:
-      shared-ref: ${{ github.event.pull_request.head.sha || 'main' }}
