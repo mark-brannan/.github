@@ -1,8 +1,9 @@
 name: Conflict sweep
 
-# Shared by every repository: Mergify labels an open pull request `Has
-# Conflict` when it conflicts with its base and clears the label once it no
-# longer does (the shared .mergify.yml). That label event wakes this workflow,
+# Shared by every repository: the shared pr-labels workflow labels an open
+# pull request `Has Conflict` when it conflicts with its base and clears the
+# label once it no longer does (.github/workflows/pr-labels.yml). That label
+# event wakes this workflow,
 # which hands each labelled pull request to the shared fixer, which merges the base in and resolves
 # small, plain conflicts with Haiku (the `fixer` job in claude-review.yml here).
 # The fixer reads `mergeable` live but only wakes on a pull_request event, so a
