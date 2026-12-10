@@ -17,7 +17,23 @@ name: PR labels
 # Cost per run: one GraphQL read per 50 open pull requests (more while GitHub
 # works out mergeability, 10 s apart, at most six) and one call per label
 # change; about 15 s on one runner, drawing on the account's concurrent-job
-# cap. A concurrency group per repository keeps one run at a time.
+# cap.
+#
+# Runs woken by a pull request or a review are not grouped: GitHub cancels a
+# run waiting in a concurrency group when a newer one joins it, and that
+# cancelled run is a red check on the pull request's head. Mergify counts it
+# as a failure and holds the merge queue behind it until something re-runs the
+# check. Those runs may overlap. On state that holds still the overlap costs
+# nothing: adding a label twice changes nothing, and a failed removal is only
+# a warning. On state that changes mid-overlap, a slower run can write a stale
+# label (`Has Conflict` on a pull request just fixed); the next event or the
+# hourly schedule corrects it, at worst after one spare conflict-sweep
+# hand-over. Closing that window means a PR-triggered job that only dispatches
+# the labels run on main, at a second runner job per event.
+#
+# Every other run (push, schedule, workflow_run, dispatch) posts its check on
+# main, not on a pull request, and shares one group per repository, one at a
+# time.
 #
 # Caller (`.github/workflows/pr-labels.yml` in each repository):
 #
@@ -67,7 +83,7 @@ on:
         default: false
 
 concurrency:
-  group: pr-labels-${{ github.repository }}
+  group: ${{ github.event.pull_request && format('pr-labels-{0}-{1}', github.repository, github.run_id) || format('pr-labels-{0}', github.repository) }}
   cancel-in-progress: false
 
 permissions:
