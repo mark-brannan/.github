@@ -161,3 +161,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261204t112032z
 - release-please-action pinned to v5.0.0 (45996ed) ([#143](https://github.com/mark-brannan/.github/pull/143))
+
+### 20261210t015213z
+- pr-labels: PR- and review-triggered runs get no shared concurrency group (overlap allowed) rather than one group per PR, since any shared group lets GitHub cancel a waiting run and leave a red check on the head Undo: revert the concurrency line in pr-labels.yml ([#149](https://github.com/mark-brannan/.github/pull/149))
