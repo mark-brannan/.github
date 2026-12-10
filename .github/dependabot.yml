@@ -23,6 +23,14 @@ updates:
     cooldown:
       default-days: 3
 
+  # docker/zizmor/Dockerfile: the same kind of pin, read by workflow-audit.yml.
+  - package-ecosystem: docker
+    directory: /docker/zizmor
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+
   # Actions used by this repo's own reusable workflows.
   - package-ecosystem: github-actions
     directory: /

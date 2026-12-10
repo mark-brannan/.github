@@ -58,6 +58,16 @@ jobs:
       contents: read
     uses: ./.github/workflows/secret-scan.yml
 
+  # zizmor over this repo's own workflows -- see workflow-audit.yml. The
+  # PR's own pin and config, so a change to either is gated on itself.
+  workflow-audit:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/workflow-audit.yml
+    with:
+      config: .github/config/zizmor.yml
+      ref: ${{ github.sha }}
+
   # The complexity engine's suite, with stub tools; seconds.
   complexity-tests:
     runs-on: ubuntu-latest
@@ -166,7 +176,7 @@ jobs:
   # The single required status check. `always()` lets it evaluate when a
   # dependency failed or was skipped instead of inheriting the skip.
   ci-gate:
-    needs: [nonempty, pr-title, secret-scan, complexity-tests, coverage-tests, headless-run-cost-tests, easy-fixes-tests, duplication-tests, golden-diff-tests, show-dont-tell-tests, review-metrics-tests, conflict-latency-tests]
+    needs: [nonempty, pr-title, secret-scan, workflow-audit, complexity-tests, coverage-tests, headless-run-cost-tests, easy-fixes-tests, duplication-tests, golden-diff-tests, show-dont-tell-tests, review-metrics-tests, conflict-latency-tests]
     if: always()
     permissions: {}
     uses: ./.github/workflows/ci-gate.yml
