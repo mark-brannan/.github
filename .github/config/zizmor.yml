@@ -1,0 +1,12 @@
+# zizmor settings for every repo that calls workflow-audit.yml. A caller can
+# pass its own file instead (the workflow's `config` input).
+rules:
+  # docs/decisions.md: we don't SHA-pin our own workflows, or outside
+  # actions we reasonably trust.
+  unpinned-uses:
+    disable: true
+  # Our Dependabot configs wait 3 days before proposing a new release
+  # (dependabot.yml says why); zizmor's default asks for 7.
+  dependabot-cooldown:
+    config:
+      days: 3
