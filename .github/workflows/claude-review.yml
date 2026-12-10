@@ -2944,10 +2944,16 @@ jobs:
           set -euo pipefail
           printf '%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" | sha256sum -c --quiet
           mkdir -p "$FIXER_DIR"
-          if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -j '.body // ""' > "$FIXER_DIR/head-body.md"; then
+          if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$FIXER_DIR/head-pr.json"; then
             echo "::warning::could not read the pull request's body; its Head line is unchanged"
             exit 0
           fi
+          # A push after the fixer's is its pusher's to name.
+          if [ "$(jq -r '.head.sha' "$FIXER_DIR/head-pr.json")" != "$SHA" ]; then
+            echo "::notice::the branch moved past $SHA; its Head line is that push's to set"
+            exit 0
+          fi
+          jq -j '.body // ""' "$FIXER_DIR/head-pr.json" > "$FIXER_DIR/head-body.md"
           rm -f "$FIXER_DIR/head-body.new.md"
           python3 "$SCRIPT" head-line --pr-body "$FIXER_DIR/head-body.md" --sha "$SHA" --out "$FIXER_DIR/head-body.new.md"
           if [ ! -f "$FIXER_DIR/head-body.new.md" ]; then
