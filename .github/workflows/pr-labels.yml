@@ -23,11 +23,17 @@ name: PR labels
 # run waiting in a concurrency group when a newer one joins it, and that
 # cancelled run is a red check on the pull request's head. Mergify counts it
 # as a failure and holds the merge queue behind it until something re-runs the
-# check. Those runs may overlap, which is safe: every run computes the same
-# labels from the same state, adding a label twice changes nothing, and a
-# failed removal is only a warning. Every other run (push, schedule,
-# workflow_run, dispatch) posts its check on main, not on a pull request, and
-# shares one group per repository, one at a time.
+# check. Those runs may overlap. On state that holds still the overlap costs
+# nothing: adding a label twice changes nothing, and a failed removal is only
+# a warning. On state that changes mid-overlap, a slower run can write a stale
+# label (`Has Conflict` on a pull request just fixed); the next event or the
+# hourly schedule corrects it, at worst after one spare conflict-sweep
+# hand-over. Closing that window means a PR-triggered job that only dispatches
+# the labels run on main, at a second runner job per event.
+#
+# Every other run (push, schedule, workflow_run, dispatch) posts its check on
+# main, not on a pull request, and shares one group per repository, one at a
+# time.
 #
 # Caller (`.github/workflows/pr-labels.yml` in each repository):
 #
