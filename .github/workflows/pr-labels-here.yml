@@ -9,7 +9,7 @@ on:
     types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled, converted_to_draft]
   pull_request_review:
     types: [submitted, dismissed]
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] runs main's label script only, never the pull request's code
     workflows: [CI, secret-scan]
     types: [completed]
   schedule:

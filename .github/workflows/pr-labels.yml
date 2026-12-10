@@ -85,7 +85,7 @@ jobs:
       - id: token
         if: env.HAS_APP == 'true'
         continue-on-error: true
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@v3 # zizmor: ignore[github-app] scoping it waits on the App's permissions: a permission it lacks fails this step
         with:
           app-id: ${{ secrets.AGENT_BOT_APP_ID }}
           private-key: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
