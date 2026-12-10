@@ -167,3 +167,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261210t201259z
 - fixer rewrites the body's Head: line after its own push, as prt workers do; review brief unchanged Undo: revert 286a2fc ([#150](https://github.com/mark-brannan/.github/pull/150))
+
+### 20261210t201307z
+- fixer and pr-labels App tokens ask only for the permissions their steps use Undo: revert 9a8c8c6 ([#150](https://github.com/mark-brannan/.github/pull/150))
