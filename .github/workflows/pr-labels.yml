@@ -101,9 +101,10 @@ jobs:
       - id: token
         if: env.HAS_APP == 'true'
         continue-on-error: true
-        # Only what pr_labels.py uses: pull requests and their checks and
-        # statuses to read, labels to add and remove. A permission the App
-        # lacks fails this step, and the run falls back to github.token.
+        # Only what pr_labels.py uses: pull requests, their head commits and
+        # those commits' checks and statuses to read, labels to add and
+        # remove. A permission the App lacks fails this step, and the run
+        # falls back to github.token.
         uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.AGENT_BOT_APP_ID }}
@@ -112,6 +113,7 @@ jobs:
           permission-issues: write
           permission-checks: read
           permission-statuses: read
+          permission-contents: read
       # The script from main, except in this repository, where the run's own
       # checkout carries it: a pull request that changes it tries the change.
       # Never a ref a caller passes in, which would run a pull request's code
