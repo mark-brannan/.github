@@ -112,6 +112,7 @@ jobs:
           permission-issues: write
           permission-checks: read
           permission-statuses: read
+          permission-contents: read
       # The script from main, except in this repository, where the run's own
       # checkout carries it: a pull request that changes it tries the change.
       # Never a ref a caller passes in, which would run a pull request's code
