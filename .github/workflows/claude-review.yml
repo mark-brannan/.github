@@ -2679,7 +2679,7 @@ jobs:
       # which says so.
       - if: "!cancelled() && ((steps.plan.outcome == 'success' && steps.plan.outputs.threads > 0) || steps.resolved.outputs.ok == 'true')"
         id: token
-        uses: actions/create-github-app-token@v3 # zizmor: ignore[github-app] scoping it is a card: its pushes may touch workflow files
+        uses: actions/create-github-app-token@v3 # zizmor: ignore[github-app] scoped once card 1796863623b69fb0cb checks the App's permissions: its pushes may touch workflow files
         with:
           app-id: ${{ secrets.AGENT_BOT_APP_ID }}
           private-key: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
