@@ -5,7 +5,7 @@
 # measurement, never a gate.
 #
 # Per hand-over: label_delay, seconds from the push that caused the conflict
-# to Mergify's `Has Conflict` label; hand_delay, seconds from the label to the
+# to the `Has Conflict` label; hand_delay, seconds from the label to the
 # hand-over. Only runs whose fix job ran are read, so a quiet sweep costs one
 # API call and a hand-over two.
 #

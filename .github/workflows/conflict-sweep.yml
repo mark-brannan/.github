@@ -1,8 +1,9 @@
 name: Conflict sweep
 
-# Shared by every repository: Mergify labels an open pull request `Has
-# Conflict` when it conflicts with its base and clears the label once it no
-# longer does (the shared .mergify.yml). That label event wakes this workflow,
+# Shared by every repository: the shared pr-labels workflow labels an open
+# pull request `Has Conflict` when it conflicts with its base and clears the
+# label once it no longer does (.github/workflows/pr-labels.yml). That label
+# event wakes this workflow,
 # which hands each labelled pull request to the shared fixer, which merges the base in and resolves
 # small, plain conflicts with Haiku (the `fixer` job in claude-review.yml here).
 # The fixer reads `mergeable` live but only wakes on a pull_request event, so a
@@ -33,7 +34,7 @@ name: Conflict sweep
 # label woke it, so a queued run the concurrency group replaces loses nothing.
 # A push to main runs it too: that retries a head whose fixer run errored.
 #
-# Each hand-over records how long the label took, so Mergify's delay can be
+# Each hand-over records how long the label took, so the labeller's delay can be
 # read later from GitHub alone, on any machine: the pending `conflict-sweep`
 # status on the head (statuses are kept for good) and a `conflict-latency`
 # notice on the run carry the push that caused the conflict (the later of the
@@ -162,7 +163,7 @@ jobs:
           echo "|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
           while IFS=$'\t' read -r -u 3 pr state sha base head; do
             [ -n "$pr" ] || continue
-            # The label says Mergify saw a conflict; re-read only when the
+            # The label says pr-labels saw a conflict; re-read only when the
             # listing's own read is still being computed.
             for _ in 1 2 3 4 5; do
               [ "$state" != UNKNOWN ] && break
@@ -184,7 +185,7 @@ jobs:
               echo "::warning::PR #$pr conflicts but $MAX_NUDGES were picked already; the next sweep takes it"
               continue
             fi
-            # How long Mergify took: the label time against the push that
+            # How long the label took: the label time against the push that
             # caused the conflict, the later of the base's and the branch's.
             now=$(date -u +%s)
             labelled=$(gh api "repos/$GH_REPO/issues/$pr/events?per_page=100" --paginate \

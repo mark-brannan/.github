@@ -3,7 +3,7 @@
 #
 #     extends: .github
 #
-# and overrides a rule by restating it under the same name. Mergify does three
+# and overrides a setting by restating it. Mergify does three
 # things here; only a reviewed merge (1 and 3) needs a click: the `merge` label or
 # a `@mergifyio queue` comment.
 #
@@ -53,66 +53,26 @@ queue_rules:
     merge_conditions:
       - check-success=ci-gate / gate
 
-pull_request_rules:
-  - name: Queue a pull request when the merge label goes on
-    # The one-click way in. Only someone with triage access can label, so the
-    # label is the user's say-so, or the grind driver's (the agent App, in the
-    # autonomous lane); the queue still waits on the gate. blocked still wins,
-    # and a red check outside the gate (secret-scan) still holds.
-    conditions:
-      - base=main
-      - -draft
-      - -conflict
-      - -label=blocked
-      - "#check-failure=0"
-      - label=merge
-    actions:
-      queue:
-        name: default
-
-  - name: Merge dependabot updates once the gate is green
-    conditions:
-      - base=main
-      - -draft
-      - -conflict
-      - author=dependabot[bot]
-    actions:
-      queue:
-        name: default
-
-  - name: Label a pull request that conflicts with its base
-    # The conflict sweep (.github/workflows/conflict-sweep.yml) wakes on this
-    # label and hands the pull request to the fixer. Mergify reads
-    # mergeability itself, so a conflict that appears because main moved
-    # is labelled without anyone pushing to the branch. `toggle` takes the
-    # label off again once the conflict is gone or the PR closes.
-    conditions:
-      - conflict
-      - -closed
-    actions:
-      label:
-        toggle:
-          - Has Conflict
-
-  - name: Remove fixup-hard from a pull request when it is green and every review thread is resolved
-    # A PR a fixer session gave up on loses that mark once it is green
-    # and thread-free. No-op in a repo without the label -- pr-label-audit
-    # reports the ones missing it.
-    # blocked means a human decided this isn't ready despite green CI --
-    # a re-evaluation (a push, a thread event) must not overrule that.
-    conditions:
-      - base=main
-      - -draft
-      - -conflict
-      - -closed
-      - -author=dependabot[bot]
-      - -label=blocked
-      - check-success=ci-gate / gate
-      - "#review-threads-unresolved=0"
-      # Any red check, not just the gate: secret-scan runs outside ci-gate.
-      - "#check-failure=0"
-      - "#changes-requested-reviews-by=0"
-    actions:
-      label:
-        remove:
-          - fixup-hard
+# Auto-Merge queues a pull request once these conditions hold; the queue's
+# own conditions above still decide when it enters and when it merges. It
+# needs Merge Protections switched on for the repository in Mergify's
+# dashboard; no merge_protections rules are defined, so nothing else changes.
+# This replaces two `queue` rules: Mergify retires pull_request_rules
+# (Workflow Automation) on 2027-12-31. The two label rules that also lived
+# here moved to .github/workflows/pr-labels.yml.
+merge_protections_settings:
+  auto_merge_conditions:
+    - base=main
+    - -draft
+    - -conflict
+    - or:
+        # The one-click way in. Only someone with triage access can label, so
+        # the label is the user's say-so, or the grind driver's (the agent
+        # App, in the autonomous lane). blocked still wins, and a red check
+        # outside the gate (secret-scan) still holds.
+        - and:
+            - label=merge
+            - -label=blocked
+            - "#check-failure=0"
+        # Dependabot is the volume, and the part nobody is really reviewing.
+        - author=dependabot[bot]
