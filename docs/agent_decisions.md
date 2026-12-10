@@ -164,3 +164,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261210t015213z
 - pr-labels: PR- and review-triggered runs get no shared concurrency group (overlap allowed) rather than one group per PR, since any shared group lets GitHub cancel a waiting run and leave a red check on the head Undo: revert the concurrency line in pr-labels.yml ([#149](https://github.com/mark-brannan/.github/pull/149))
+
+### 20261210t201259z
+- fixer rewrites the body's Head: line after its own push, as prt workers do; review brief unchanged Undo: revert 286a2fc ([#150](https://github.com/mark-brannan/.github/pull/150))
