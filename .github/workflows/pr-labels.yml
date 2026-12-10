@@ -101,10 +101,17 @@ jobs:
       - id: token
         if: env.HAS_APP == 'true'
         continue-on-error: true
-        uses: actions/create-github-app-token@v3 # zizmor: ignore[github-app] scoped once card 1796863623b69fb0cb checks the App's permissions: a permission it lacks fails this step
+        # Only what pr_labels.py uses: pull requests and their checks and
+        # statuses to read, labels to add and remove. A permission the App
+        # lacks fails this step, and the run falls back to github.token.
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.AGENT_BOT_APP_ID }}
           private-key: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
+          permission-pull-requests: write
+          permission-issues: write
+          permission-checks: read
+          permission-statuses: read
       # The script from main, except in this repository, where the run's own
       # checkout carries it: a pull request that changes it tries the change.
       # Never a ref a caller passes in, which would run a pull request's code

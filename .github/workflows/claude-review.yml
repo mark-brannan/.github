@@ -2689,15 +2689,20 @@ jobs:
             --disallowedTools "Read(//proc/**),Read(./.git/**)"
 
       # Minted only now, after the agent, so nothing the agent's run touched
-      # ever held it. No permission is requested, so the token carries
-      # whatever the App has; one without Contents: write fails at the commit,
-      # which says so.
+      # ever held it. Only what the steps below use: contents for the merge
+      # and fix commits, workflows for a commit under .github/workflows/,
+      # pull requests for the branch update and the thread resolves. A
+      # permission the App lacks fails this step, and every step after it
+      # that needs the token says so.
       - if: "!cancelled() && ((steps.plan.outcome == 'success' && steps.plan.outputs.threads > 0) || steps.resolved.outputs.ok == 'true')"
         id: token
-        uses: actions/create-github-app-token@v3 # zizmor: ignore[github-app] scoped once card 1796863623b69fb0cb checks the App's permissions: its pushes may touch workflow files
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.AGENT_BOT_APP_ID }}
           private-key: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+          permission-pull-requests: write
 
       # The merge commit, made through the Git Data API with the App's token
       # so GitHub signs it as it does the fix commits: the blobs neither
