@@ -2955,7 +2955,8 @@ jobs:
           fi
           jq -j '.body // ""' "$FIXER_DIR/head-pr.json" > "$FIXER_DIR/head-body.md"
           rm -f "$FIXER_DIR/head-body.new.md"
-          python3 "$SCRIPT" head-line --pr-body "$FIXER_DIR/head-body.md" --sha "$SHA" --out "$FIXER_DIR/head-body.new.md"
+          python3 "$SCRIPT" head-line --pr-body "$FIXER_DIR/head-body.md" --sha "$SHA" --out "$FIXER_DIR/head-body.new.md" \
+            || { echo "::warning::could not work out the body's Head line; it is unchanged"; exit 0; }
           if [ ! -f "$FIXER_DIR/head-body.new.md" ]; then
             echo "::notice::the body has no single Head line to move, or it names $SHA already"
           elif gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR" -F body=@"$FIXER_DIR/head-body.new.md" >/dev/null; then
