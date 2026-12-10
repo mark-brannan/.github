@@ -19,6 +19,8 @@ where the tests reach it.
   report  the commit's sha (or why there is none) -> one reply per thread,
           which threads to resolve (the fixed and the rejected ones) and the
           roll-up for the job summary
+  head-line  after the fixer's own push: the pull request's body with its
+          one `Head: <sha>` line naming that push
 
 A thread ends one of four ways. `fixed`: the change is committed, and the
 thread is resolved. `rejected`: the agent is sure the finding is moot or
@@ -138,6 +140,24 @@ def apply_body(threads, text):
             new = pat.sub(lambda _: to, new, count=1)
             changed = True
     return new if changed else None
+
+
+# The body's `Head: <sha>` line names the branch's last push; a session sets it
+# after each of its own pushes, and the fixer after its own.
+HEAD_LINE = re.compile(r"^Head:[ \t]*`?([0-9a-f]{7,40})`?[ \t]*\r?$", re.M)
+
+
+def head_line(text, sha):
+    """The body with its one `Head:` line naming `sha`, at the length the line
+    had (seven characters at the least), or None when the body has no such
+    line, has more than one, or already names `sha`."""
+    if not text or not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+        return None
+    found = list(HEAD_LINE.finditer(text))
+    if len(found) != 1 or sha.startswith(found[0].group(1)):
+        return None
+    m = found[0]
+    return text[:m.start(1)] + sha[:len(m.group(1))] + text[m.end(1):]
 
 
 def easy_threads(nodes, head, skipped=None):
@@ -703,7 +723,17 @@ def main(argv=None):
     m.add_argument("--sha", default="")
     m.add_argument("--failure", default="")
     m.add_argument("--out", required=True)
+    h = sub.add_parser("head-line")
+    h.add_argument("--pr-body", required=True, help="file holding the pull request's body")
+    h.add_argument("--sha", required=True, help="the fixer's last push")
+    h.add_argument("--out", required=True, help="where to write the new body; not written when it would not change")
     a = ap.parse_args(argv)
+    if a.cmd == "head-line":
+        # Bytes, so the body's line endings come back as they went in.
+        new_body = head_line(Path(a.pr_body).read_bytes().decode(errors="replace"), a.sha)
+        if new_body is not None:
+            Path(a.out).write_bytes(new_body.encode())
+        return 0
     if a.cmd == "conflicts":
         res = conflicts(a.root, a.max_files)
     elif a.cmd == "resolved":

@@ -616,6 +616,38 @@ class Body(unittest.TestCase):
         self.assertFalse(rep["replies"][0]["resolve"])
 
 
+class HeadLine(unittest.TestCase):
+    NEW = "c0ec689" + "b" * 33
+
+    def head_line(self, body, sha=NEW):
+        d = tempfile.mkdtemp()
+        Path(d, "body.md").write_bytes(body.encode())
+        subprocess.run(["python3", str(SCRIPT), "head-line", "--pr-body", f"{d}/body.md", "--sha", sha,
+                        "--out", f"{d}/new.md"], check=True)
+        f = Path(d, "new.md")
+        return f.read_bytes().decode() if f.exists() else None
+
+    def test_the_one_head_line_names_the_fixers_push_at_its_length(self):
+        self.assertEqual(self.head_line("Adds a thing.\r\n\r\nHead: 6324f84\r\n\r\n## Pencil: none\r\n"),
+                         "Adds a thing.\r\n\r\nHead: c0ec689\r\n\r\n## Pencil: none\r\n")
+        self.assertEqual(self.head_line("x\nHead: `" + "6" * 40 + "`\n"), f"x\nHead: `{self.NEW}`\n")
+
+    def test_no_line_two_lines_a_current_line_or_a_bad_sha_leaves_the_body(self):
+        self.assertIsNone(self.head_line("Adds a thing.\n\n## Pencil: none\n"))
+        self.assertIsNone(self.head_line("Head: 6324f84\nHead: 1111111\n"))
+        self.assertIsNone(self.head_line("The Head: 6324f84 line\n"))
+        self.assertIsNone(self.head_line("Head: c0ec689\n"))
+        self.assertIsNone(self.head_line("Head: 6324f84\n", sha="c0ec689"))
+        self.assertIsNone(self.head_line(""))
+
+    def test_the_workflow_moves_it_after_the_commit_and_before_the_replies(self):
+        wf = (HERE.parents[1] / "workflows" / "claude-review.yml").read_text()
+        order = [wf.index(x) for x in ("name: Commit the fixes", "name: Name the fixer's push in the body's Head line",
+                                         "name: Reply in each thread and roll up")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn('"$SCRIPT" head-line', wf)
+
+
 class Report(unittest.TestCase):
     def test_every_thread_gets_one_reply_and_no_commit_means_left(self):
         r = Repo({"a.txt": "1\n", ".github/x.yml": "1\n"})

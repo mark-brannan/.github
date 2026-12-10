@@ -2927,6 +2927,37 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "::notice::committed $sha ($fixed fix(es)); agent ran: $AGENT_RAN"
 
+      # The body's `Head:` line names the branch's last push; after the
+      # fixer's own (the fix commit, the branch update or the merge, the last
+      # that landed) it names that one, as a session does after its push. A
+      # body with no such line, or more than one, is left as it is. Read
+      # fresh, so a body edit from the plan step is kept; a refused edit only
+      # warns.
+      - if: "!cancelled() && (steps.commit.outputs.sha != '' || steps.update.outputs.head != '' || steps.push.outputs.head != '')"
+        name: Name the fixer's push in the body's Head line
+        env:
+          SCRIPT: ${{ steps.tools.outputs.script }}
+          SCRIPT_SHA: ${{ steps.plan.outputs.script-sha || steps.merge.outputs.script-sha }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.commit.outputs.sha || steps.update.outputs.head || steps.push.outputs.head }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" | sha256sum -c --quiet
+          mkdir -p "$FIXER_DIR"
+          if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -j '.body // ""' > "$FIXER_DIR/head-body.md"; then
+            echo "::warning::could not read the pull request's body; its Head line is unchanged"
+            exit 0
+          fi
+          rm -f "$FIXER_DIR/head-body.new.md"
+          python3 "$SCRIPT" head-line --pr-body "$FIXER_DIR/head-body.md" --sha "$SHA" --out "$FIXER_DIR/head-body.new.md"
+          if [ ! -f "$FIXER_DIR/head-body.new.md" ]; then
+            echo "::notice::the body has no single Head line to move, or it names $SHA already"
+          elif gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR" -F body=@"$FIXER_DIR/head-body.new.md" >/dev/null; then
+            echo "::notice::the body's Head line names $SHA"
+          else
+            echo "::warning::could not save the pull request's body; its Head line is unchanged"
+          fi
+
       - if: "!cancelled() && steps.plan.outcome == 'success'"
         name: Reply in each thread and roll up
         env:
