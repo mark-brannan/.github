@@ -59,8 +59,9 @@ jobs:
           repository: mark-brannan/.github
           ref: ${{ inputs.ref }}
           sparse-checkout: |
-            docker/zizmor
-            .github/config
+            docker/zizmor/Dockerfile
+            .github/config/zizmor.yml
+          sparse-checkout-cone-mode: false
           path: .workflow-audit
           persist-credentials: false
       - name: zizmor
