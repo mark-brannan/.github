@@ -2698,15 +2698,20 @@ jobs:
             --disallowedTools "Read(//proc/**),Read(./.git/**)"
 
       # Minted only now, after the agent, so nothing the agent's run touched
-      # ever held it. No permission is requested, so the token carries
-      # whatever the App has; one without Contents: write fails at the commit,
-      # which says so.
+      # ever held it. Only what the steps below use: contents for the merge
+      # and fix commits, workflows for a commit under .github/workflows/,
+      # pull requests for the branch update and the thread resolves. A
+      # permission the App lacks fails this step, and every step after it
+      # that needs the token says so.
       - if: "!cancelled() && ((steps.plan.outcome == 'success' && steps.plan.outputs.threads > 0) || steps.resolved.outputs.ok == 'true')"
         id: token
-        uses: actions/create-github-app-token@v3 # zizmor: ignore[github-app] scoped once card 1796863623b69fb0cb checks the App's permissions: its pushes may touch workflow files
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.AGENT_BOT_APP_ID }}
           private-key: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+          permission-pull-requests: write
 
       # The merge commit, made through the Git Data API with the App's token
       # so GitHub signs it as it does the fix commits: the blobs neither
@@ -2930,6 +2935,44 @@ jobs:
           [ -n "$sha" ] || { echo "failure=no commit came back" >> "$GITHUB_OUTPUT"; echo "::error::no commit came back: $out"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "::notice::committed $sha ($fixed fix(es)); agent ran: $AGENT_RAN"
+
+      # The body's `Head:` line names the branch's last push; after the
+      # fixer's own (the fix commit, the branch update or the merge, the last
+      # that landed) it names that one, as a session does after its push. A
+      # body with no such line, or more than one, is left as it is. Read
+      # fresh, so a body edit from the plan step is kept; a refused edit only
+      # warns.
+      - if: "!cancelled() && (steps.commit.outputs.sha != '' || steps.update.outputs.head != '' || steps.push.outputs.head != '')"
+        name: Name the fixer's push in the body's Head line
+        env:
+          SCRIPT: ${{ steps.tools.outputs.script }}
+          SCRIPT_SHA: ${{ steps.plan.outputs.script-sha || steps.merge.outputs.script-sha }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.commit.outputs.sha || steps.update.outputs.head || steps.push.outputs.head }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" | sha256sum -c --quiet
+          mkdir -p "$FIXER_DIR"
+          if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$FIXER_DIR/head-pr.json"; then
+            echo "::warning::could not read the pull request's body; its Head line is unchanged"
+            exit 0
+          fi
+          # A push after the fixer's is its pusher's to name.
+          if [ "$(jq -r '.head.sha' "$FIXER_DIR/head-pr.json")" != "$SHA" ]; then
+            echo "::notice::the branch moved past $SHA; its Head line is that push's to set"
+            exit 0
+          fi
+          jq -j '.body // ""' "$FIXER_DIR/head-pr.json" > "$FIXER_DIR/head-body.md"
+          rm -f "$FIXER_DIR/head-body.new.md"
+          python3 "$SCRIPT" head-line --pr-body "$FIXER_DIR/head-body.md" --sha "$SHA" --out "$FIXER_DIR/head-body.new.md" \
+            || { echo "::warning::could not work out the body's Head line; it is unchanged"; exit 0; }
+          if [ ! -f "$FIXER_DIR/head-body.new.md" ]; then
+            echo "::notice::the body has no single Head line to move, or it names $SHA already"
+          elif gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR" -F body=@"$FIXER_DIR/head-body.new.md" >/dev/null; then
+            echo "::notice::the body's Head line names $SHA"
+          else
+            echo "::warning::could not save the pull request's body; its Head line is unchanged"
+          fi
 
       - if: "!cancelled() && steps.plan.outcome == 'success'"
         name: Reply in each thread and roll up
