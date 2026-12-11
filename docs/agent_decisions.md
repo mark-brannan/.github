@@ -170,3 +170,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261210t201307z
 - fixer and pr-labels App tokens ask only for the permissions their steps use Undo: revert 9a8c8c6 ([#150](https://github.com/mark-brannan/.github/pull/150))
+
+### 20261211t132722z
+- CI review prompt names the heredoc --body-file shape for the summary instead of widening the gh pr comment allow pattern Undo: revert the prompt paragraph ([#151](https://github.com/mark-brannan/.github/pull/151))
