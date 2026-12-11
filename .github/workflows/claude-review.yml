@@ -1408,7 +1408,16 @@ jobs:
             ${{ steps.brief.outputs.text }}
 
             The summary has one way onto the pull request: the `gh pr
-            comment` above. If a guard or a permission refuses it, you may
+            comment` above, with the body in a quoted heredoc on stdin:
+
+              gh pr comment <number> --body-file - <<'EOF'
+              <summary>
+              EOF
+
+            Not `--body "..."` or `--body '...'`: a quoted argument with a
+            `#` heading after a newline is refused outright in CI.
+
+            If a guard or a permission refuses it, you may
             rewrite the body as the refusal asks and send it once more the
             same way. Never put the summary, or the refused text, anywhere
             else -- not in an inline comment, not through any other tool. If
