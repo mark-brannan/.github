@@ -191,3 +191,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261212t045504z
 - the CI private-terms lists go under RUNNER_TEMP/private-terms, not the card's default path the seeded tooling reads as the state checkout Undo: set dir back to HOME/claude_prompts_scratch ([#152](https://github.com/mark-brannan/.github/pull/152#discussion_r4896923929)) ([#152](https://github.com/mark-brannan/.github/pull/152))
+
+### 20261212t045510z
+- the review job's secrets check and read-only mint stay a declared copy of the checks job's pair Undo: fold the secrets check and mint into one shared step ([#152](https://github.com/mark-brannan/.github/pull/152))
