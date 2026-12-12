@@ -8,8 +8,8 @@ name: Claude PR Review
 # the reviewer that reviews it: `@main` always runs the merged version.
 #
 # Auth: the CLAUDE_CODE_OAUTH_TOKEN secret, and AGENT_BOT_APP_ID and
-# AGENT_BOT_PRIVATE_KEY so the review reads the private-terms lists and the
-# checks' reports are kept (the review fails red without them). Dependabot-triggered runs get no
+# AGENT_BOT_PRIVATE_KEY so the checks' reports are kept (the review fails
+# red without them). Dependabot-triggered runs get no
 # secrets, so the review skips with a warning there; that is intended and
 # saves tokens.
 
