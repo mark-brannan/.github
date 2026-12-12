@@ -1276,6 +1276,10 @@ jobs:
             mv "$dir/$f.tmp" "$dir/$f"
           done
           s="$HOME/.claude/settings.json"
+          if [ ! -f "$s" ]; then
+            echo "::error::$s is missing, so the private-terms options cannot be set and guard-private-terms would screen the summary without them; the review stops here, before anything is posted"
+            exit 1
+          fi
           jq --arg b "$dir/blocked-terms.tsv" --arg r "$dir/redacted-terms.tsv" \
             '.pluginConfigs["languette@languette"].options += {blocked_terms_file: $b, redacted_terms_file: $r}' \
             "$s" > "$s.tmp"
