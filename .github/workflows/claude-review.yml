@@ -1270,7 +1270,7 @@ jobs:
           for f in blocked-terms.tsv redacted-terms.tsv; do
             if ! gh api "repos/$STATE_REPO/contents/$f?ref=main" -H 'Accept: application/vnd.github.raw' > "$dir/$f.tmp"; then
               rm -f "$dir/$f.tmp"
-              echo "::error::could not read $f from $STATE_REPO main, so guard-private-terms would screen the summary without it; the review stops here, before anything is posted"
+              echo "::error::could not read $f from $STATE_REPO main, so guard-private-terms would screen the summary without it; the review stops here, before anything is posted. Re-run this job; if it fails again, check the App's installation on $STATE_REPO and that the file is on main."
               exit 1
             fi
             mv "$dir/$f.tmp" "$dir/$f"
