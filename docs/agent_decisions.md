@@ -176,3 +176,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261212t044331z
 - CI review reads the private-terms lists with the agent App token, contents read, scoped to the state repo Undo: swap the token source in the fetch step ([#152](https://github.com/mark-brannan/.github/pull/152))
+
+### 20261212t044338z
+- the runner's seeded settings.json gets the two list options set back by jq, since the seed drops them with no state repo Undo: drop the jq line from the provision step ([#152](https://github.com/mark-brannan/.github/pull/152))
