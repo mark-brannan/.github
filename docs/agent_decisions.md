@@ -173,3 +173,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261211t132722z
 - CI review prompt names the heredoc --body-file shape for the summary instead of widening the gh pr comment allow pattern Undo: revert the prompt paragraph ([#151](https://github.com/mark-brannan/.github/pull/151))
+
+### 20261212t044331z
+- CI review reads the private-terms lists with the agent App token, contents read, scoped to the state repo Undo: swap the token source in the fetch step ([#152](https://github.com/mark-brannan/.github/pull/152))
