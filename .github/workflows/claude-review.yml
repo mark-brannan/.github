@@ -1201,8 +1201,8 @@ jobs:
           if [ "$SEED_COMPLETE" = "true" ]; then
             echo "note=\$HOME seeded from mark-brannan/claude (the claude-config action reports a complete install: settings.json landed)" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::Claude config seeding reported incomplete -- this review will run degraded"
-            echo "note=\$HOME seeding was incomplete -- Bash calls may be denied fail-closed or may run unguarded; say so plainly in your summary comment" >> "$GITHUB_OUTPUT"
+            echo "::warning::Claude config seeding reported incomplete -- this review will run degraded, or stop at the private-terms step if settings.json is missing"
+            echo "note=\$HOME seeding was incomplete -- Bash calls may be denied fail-closed or may run unguarded; say so plainly in your summary comment. If settings.json is missing, the review stops at the private-terms step before anything is posted" >> "$GITHUB_OUTPUT"
           fi
 
 
@@ -1284,6 +1284,11 @@ jobs:
             '.pluginConfigs["languette@languette"].options += {blocked_terms_file: $b, redacted_terms_file: $r}' \
             "$s" > "$s.tmp"
           mv "$s.tmp" "$s"
+          if ! jq -e --arg b "$dir/blocked-terms.tsv" --arg r "$dir/redacted-terms.tsv" \
+            '.pluginConfigs["languette@languette"].options | .blocked_terms_file == $b and .redacted_terms_file == $r' "$s" >/dev/null; then
+            echo "::error::$s does not carry both private-terms options under pluginConfigs[\"languette@languette\"].options after the write, so guard-private-terms would screen the summary against no list; the review stops here, before anything is posted"
+            exit 1
+          fi
           echo "both private-terms lists read from $STATE_REPO main; guard-private-terms reads them from $dir"
 
       # The writing rubric lives once, in mark-brannan/claude. Fetched here,
