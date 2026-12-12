@@ -179,3 +179,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261212t044338z
 - the runner's seeded settings.json gets the two list options set back by jq, since the seed drops them with no state repo Undo: drop the jq line from the provision step ([#152](https://github.com/mark-brannan/.github/pull/152))
+
+### 20261212t044345z
+- only the review job provisions the lists; triage and checks agents post nothing through the guard Undo: copy the three steps into the triage and checks jobs ([#152](https://github.com/mark-brannan/.github/pull/152))
