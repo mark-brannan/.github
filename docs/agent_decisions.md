@@ -182,3 +182,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261212t044345z
 - only the review job provisions the lists; triage and checks agents post nothing through the guard Undo: copy the three steps into the triage and checks jobs ([#152](https://github.com/mark-brannan/.github/pull/152))
+
+### 20261212t044351z
+- a seeded review with no agent App secrets fails red before the agent starts Undo: make the secrets check step warn and skip the provision steps ([#152](https://github.com/mark-brannan/.github/pull/152))
