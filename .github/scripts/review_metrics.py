@@ -84,6 +84,13 @@ BOT = "claude"  # the GraphQL login of claude[bot]
 WORKERS = 2  # log downloads in flight; GitHub's secondary rate limit trips on more
 CAP = 1000  # GitHub lists at most this many runs for a filtered query (#73)
 FLOOR = 2000  # calls --pace leaves in the hourly budget for every other session
+# What a run costs in calls, for the gate's estimate. JOBS is measured: 357 job
+# rows over 51 runs (2026-12-11) is 7 a run, each with a log download. EXTRA is
+# a guess: a PR lookup past the one listing, and a thread read shared by a PR's
+# runs. REPO is a guess: a run count, a listing and a PR listing.
+JOBS_PER_RUN = 7
+EXTRA_PER_RUN = 2
+CALLS_PER_REPO = 3
 STAMP = re.compile(r"^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
 TRIAGE = re.compile(r"^##\[notice\]review triage: (skip|default|deep) \((.*)\)\s*$")
 ARGS = re.compile(r"^\s+claude_args: ")
@@ -577,19 +584,26 @@ class Progress:
             f.write(json.dumps(rec) + "\n")
 
 
-def fetch(repos, workflow, since, until, force, keep=None):
+def estimate(runs, repos):
+    """API calls to read `runs` unread runs across `repos` repos with any: per
+    run one jobs listing, a log a job, and the lookups; per repo its listings.
+    Checked against the 2026-12-11 run: 51 runs, 19 repos, about 700 spent."""
+    return runs * (1 + JOBS_PER_RUN + EXTRA_PER_RUN) + CALLS_PER_REPO * repos
+
+
+def fetch(repos, workflow, since, until, force, keep=None, dry=False):
     listed = {repo: runs_of(repo, workflow, since, until) for repo in repos}
     have = {k["run"]: k["rows"] for k in keep.load("runs.jsonl")} if keep else {}
     read = {(k["repo"], k["pr"]): k for k in keep.load("threads.jsonl")} if keep else {}
     todo = {repo: [r for r in rs if r["id"] not in have] for repo, rs in listed.items()}
-    # About two REST calls a run (jobs, a log per job); pull requests come from
-    # one listing a repo, threads from GraphQL's own budget.
-    need = 2 * sum(len(v) for v in todo.values())
+    need = estimate(sum(len(v) for v in todo.values()), sum(1 for v in listed.values() if v))
     first = next(((repo, rs[0]["id"]) for repo, rs in listed.items() if rs), None)
     probe = "repos/%s/actions/runs/%d/jobs" % first if first else None
     left = remaining(probe)[0] if probe else 0
     print("%s: %d runs, %d already read; about %d API calls of the %d left this hour" % (
         NAME, sum(len(v) for v in listed.values()), len(have), need, left), file=sys.stderr)
+    if dry:
+        return [], []
     if PACE:
         PACE.probe = probe
     elif need > left // 2 and not force:
@@ -646,6 +660,7 @@ def main():
     ap.add_argument("--sample", type=int, metavar="N",
                     help="with --out: also write N threads, spread across the rules, as <date>-label-sheet.csv")
     ap.add_argument("--force", action="store_true", help="spend past half the hourly API budget")
+    ap.add_argument("--dry-run", action="store_true", help="list the runs, print the call estimate, read nothing")
     ap.add_argument("--pace", type=int, metavar="N", help="at most N calls an hour, one at a time; sleep out limits")
     ap.add_argument("--resume", metavar="DIR", help="keep what is read in DIR, and skip what is already there")
     src = ap.add_mutually_exclusive_group()
@@ -700,7 +715,9 @@ def main():
         if pinned and not os.path.exists(pinned):
             with open(pinned, "w") as f:
                 json.dump(meta, f)
-        runs, raw = fetch(repos, meta["workflow"], lo, hi, a.force, keep)
+        runs, raw = fetch(repos, meta["workflow"], lo, hi, a.force, keep, a.dry_run)
+        if a.dry_run:
+            return
         if a.raw:
             taken = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             with open(a.raw, "w") as f:

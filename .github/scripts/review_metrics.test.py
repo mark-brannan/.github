@@ -400,6 +400,21 @@ class Fetch(unittest.TestCase):
         rm.PACE = rm.Pace(10 ** 9)
         rm.fetch(["o/r"], "w.yml", lo, hi, False)
 
+    def test_the_estimate_counts_jobs_and_threads_within_a_quarter_of_the_measured_run(self):
+        # Measured 2026-12-11: 51 runs over 19 repos, about 700 core calls spent.
+        got = rm.estimate(51, 19)
+        self.assertLessEqual(abs(got - 700), 700 * 0.25)
+
+    def test_dry_run_prints_the_estimate_and_reads_nothing(self):
+        rm.rows_of = lambda *a, **k: self.fail("read a run")
+        rm.threads = lambda *a: self.fail("read threads")
+        self.runs = self.runs[:5]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(rm.fetch(["o/r"], "w.yml", self.T0, self.T0 + dt.timedelta(days=1), False, dry=True),
+                             ([], []))
+        self.assertIn("about %d API calls" % rm.estimate(5, 1), err.getvalue())
+
     def test_a_repo_without_the_workflow_lists_no_runs(self):
         rm.gh_json = lambda *args, soft=False: None
         self.assertEqual(rm.runs_of("o/r", "w.yml", self.T0, self.T0 + dt.timedelta(days=1)), [])
@@ -411,7 +426,7 @@ class Pin(unittest.TestCase):
 
     def run_main(self, *args):
         got, saved = [], (rm.fetch, sys.argv)
-        rm.fetch = lambda repos, workflow, lo, hi, force, keep=None: got.append(workflow) or ([], [])
+        rm.fetch = lambda repos, workflow, lo, hi, force, keep=None, dry=False: got.append(workflow) or ([], [])
         sys.argv = ["review_metrics.py", "--repos", "r", *args]
         try:
             rm.main()
