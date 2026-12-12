@@ -1230,8 +1230,9 @@ jobs:
       # main branch on every run, so the file there stays the one copy and
       # an edit to it holds from the next run. The seed drops the two list
       # options on a runner with no state repository, which leaves the guard
-      # with no list; the step below writes both lists where settings.json
-      # names them and sets the options back. A list that cannot be read
+      # with no list; the step below writes both lists outside $HOME, at a
+      # path no seeded tool takes for the state repository's checkout, and
+      # points the options there. A list that cannot be read
       # fails the job here, before the agent starts, so nothing is posted
       # unscreened. Neither list is ever printed: this log is public. The
       # token is read-only, made for that one repository, and only the step
@@ -1264,7 +1265,7 @@ jobs:
           STATE_REPO: mark-brannan/claude_prompts_scratch
         run: |
           set -euo pipefail
-          dir="$HOME/claude_prompts_scratch"
+          dir="$RUNNER_TEMP/private-terms"
           mkdir -p "$dir"
           for f in blocked-terms.tsv redacted-terms.tsv; do
             if ! gh api "repos/$STATE_REPO/contents/$f?ref=main" -H 'Accept: application/vnd.github.raw' > "$dir/$f.tmp"; then
