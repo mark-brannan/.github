@@ -41,6 +41,8 @@ name: Claude PR Review
 # review whose guards did not load, ends the review job red with the reason
 # in the log; nothing publishes the summary by another route. The reason
 # names the guard, never the text it matched, because this log is public.
+# The term guard's private lists are read from the state repository below
+# on every run; a run that cannot read them ends red before the agent starts.
 #
 # Neither check's full report is ever public: each goes to the private state
 # repository (mark-brannan/claude_prompts_scratch, under
@@ -242,7 +244,9 @@ name: Claude PR Review
 # needs Contents: write; without the secrets it skips with a warning. A
 # `fixer:skip` label keeps it off one pull request. The same App keeps the
 # checks' full reports in the private state repository, so it needs
-# Contents: write there too. A report is never silently lost: without the
+# Contents: write there too, and the review reads the private-terms lists
+# from there with it: without the secrets a seeded review ends red before
+# its agent starts. A report is never silently lost: without the
 # secrets, or when a report cannot be pushed after three tries, the checks
 # job fails red, saying which, and a re-run (with the secrets passed) pushes it.
 #
@@ -1220,6 +1224,67 @@ jobs:
           [ -f "$s" ] || exit 0
           jq 'if .extraKnownMarketplaces.languette then .extraKnownMarketplaces.languette.source = {"source": "git", "url": "https://github.com/mark-brannan/languette.git"} else . end' "$s" > "$s.tmp"
           mv "$s.tmp" "$s"
+
+      # The private-terms lists guard-private-terms screens the summary
+      # against (mark-brannan/claude#338), read from the state repository's
+      # main branch on every run, so the file there stays the one copy and
+      # an edit to it holds from the next run. The seed drops the two list
+      # options on a runner with no state repository, which leaves the guard
+      # with no list; the step below writes both lists outside $HOME, at a
+      # path no seeded tool takes for the state repository's checkout, and
+      # points the options there. A list that cannot be read
+      # fails the job here, before the agent starts, so nothing is posted
+      # unscreened. Neither list is ever printed: this log is public. The
+      # token is read-only, made for that one repository, and only the step
+      # below reads it; no agent step has it in its environment.
+      - if: inputs.seed-home
+        name: Check the agent App is configured to read the private-terms lists
+        env:
+          APP_ID: ${{ secrets.AGENT_BOT_APP_ID }}
+          APP_KEY: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
+        run: |
+          if [ -z "$APP_ID" ] || [ -z "$APP_KEY" ]; then
+            echo "::error::AGENT_BOT_APP_ID or AGENT_BOT_PRIVATE_KEY is not set, so the private-terms lists cannot be read; the review stops here, before anything is posted. Pass both secrets and re-run this job."
+            exit 1
+          fi
+
+      - if: inputs.seed-home
+        id: termstoken
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.AGENT_BOT_APP_ID }}
+          private-key: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
+          owner: mark-brannan
+          repositories: claude_prompts_scratch
+          permission-contents: read
+
+      - if: inputs.seed-home
+        name: Provision the private-terms lists from the state repository
+        env:
+          GH_TOKEN: ${{ steps.termstoken.outputs.token }}
+          STATE_REPO: mark-brannan/claude_prompts_scratch
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/private-terms"
+          mkdir -p "$dir"
+          for f in blocked-terms.tsv redacted-terms.tsv; do
+            if ! gh api "repos/$STATE_REPO/contents/$f?ref=main" -H 'Accept: application/vnd.github.raw' > "$dir/$f.tmp"; then
+              rm -f "$dir/$f.tmp"
+              echo "::error::could not read $f from $STATE_REPO main, so guard-private-terms would screen the summary without it; the review stops here, before anything is posted"
+              exit 1
+            fi
+            mv "$dir/$f.tmp" "$dir/$f"
+          done
+          s="$HOME/.claude/settings.json"
+          if [ ! -f "$s" ]; then
+            echo "::error::$s is missing, so the private-terms options cannot be set and guard-private-terms would screen the summary without them; the review stops here, before anything is posted"
+            exit 1
+          fi
+          jq --arg b "$dir/blocked-terms.tsv" --arg r "$dir/redacted-terms.tsv" \
+            '.pluginConfigs["languette@languette"].options += {blocked_terms_file: $b, redacted_terms_file: $r}' \
+            "$s" > "$s.tmp"
+          mv "$s.tmp" "$s"
+          echo "both private-terms lists read from $STATE_REPO main; guard-private-terms reads them from $dir"
 
       # The writing rubric lives once, in mark-brannan/claude. Fetched here,
       # before the agent starts, so the agent gets a Read of one file and no
