@@ -34,6 +34,17 @@ name: prose-budget
 # it falls back to `--tree` and only the tree-state rules run. Gate pull
 # requests with this; a push run is a smoke check, not the gate.
 #
+# A budget raise normally lands alone (the engine's `config` rule). The
+# `mixed-loops-ok` label, a human's to apply, waives that: the job passes
+# `--allow-relax` and the raise rides with the content that needed it. Labels
+# are read from the API at run time, so re-running the failed job after
+# labelling sees the label; the caller need not trigger on `labeled`. The job
+# asks for no `pull-requests` grant: every caller holds it to `contents: read`,
+# and a reusable job asking for more fails to start. Whether that token can
+# read labels is unmeasured; where the read fails, the job warns and falls
+# back to the event payload's labels (as of the last push, so label-then-push
+# works and label-then-re-run does not).
+#
 # No setup-python: python3 ships on every GitHub-hosted runner, and a step
 # below prints the version so a runner image change shows up in the log.
 #
@@ -108,6 +119,10 @@ jobs:
           REQUIRE_CONFIG: ${{ inputs.require-config }}
           WARN_ONLY: ${{ inputs.warn-only }}
           BASE: ${{ github.event.pull_request.base.ref }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+          LABEL: mixed-loops-ok
+          EVENT_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           CLAUDE_REF: ${{ inputs.claude-ref }}
         run: |
           set -uo pipefail
@@ -128,6 +143,14 @@ jobs:
             # origin/<base> is at or past the test merge's base parent; the event's
             # base sha can be older and would charge the PR with files the base gained since.
             args+=(--base "origin/$BASE")
+            if ! labels="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name')"; then
+              echo "::warning::could not read PR labels (may need pull-requests: read); using the event's copy, which a re-run does not refresh"
+              labels="$(jq -r '.[]' <<<"$EVENT_LABELS")"
+            fi
+            if grep -qxF "$LABEL" <<<"$labels"; then
+              echo "::notice::the $LABEL label lets a budget raise ride with other edits (--allow-relax)"
+              args+=(--allow-relax)
+            fi
           else
             echo "::notice::not a pull_request event; running tree rules only (--tree)"
             args+=(--tree)
