@@ -2893,6 +2893,17 @@ jobs:
             --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/**),Glob,Grep,${{ steps.plan.outputs.edit-tools-easy }}"
             --disallowedTools "Read(//proc/**),Read(./.git/**)"
 
+      # Recorded now: every lane's run writes the same execution file.
+      - if: always() && steps.agent.outputs.execution_file != ''
+        name: Record the cost of the fixer
+        uses: mark-brannan/.github/.github/actions/headless-run-cost@main
+        with:
+          execution-file: ${{ steps.agent.outputs.execution_file }}
+          what: claude-fixer
+          model: ${{ env.FIXER_MODEL }}
+          pr: ${{ env.PR }}
+          fields: '{"head_sha":"${{ steps.target.outputs.head-sha || github.event.pull_request.head.sha }}","lane":"easy"}'
+
       - if: steps.plan.outputs.tasks-mechanical > 0
         id: agent-mechanical
         continue-on-error: true
@@ -2915,6 +2926,17 @@ jobs:
             --setting-sources user --strict-mcp-config
             --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/**),Glob,Grep,${{ steps.plan.outputs.edit-tools-mechanical }}"
             --disallowedTools "Read(//proc/**),Read(./.git/**)"
+
+      # Recorded now: every lane's run writes the same execution file.
+      - if: always() && steps.agent-mechanical.outputs.execution_file != ''
+        name: Record the cost of the mechanical lane
+        uses: mark-brannan/.github/.github/actions/headless-run-cost@main
+        with:
+          execution-file: ${{ steps.agent-mechanical.outputs.execution_file }}
+          what: claude-fixer
+          model: ${{ env.FIXER_MODEL_MECHANICAL }}
+          pr: ${{ env.PR }}
+          fields: '{"head_sha":"${{ steps.target.outputs.head-sha || github.event.pull_request.head.sha }}","lane":"mechanical"}'
 
       - if: steps.plan.outputs.tasks-careful > 0
         id: agent-careful
@@ -2951,6 +2973,17 @@ jobs:
       # The lanes' answers as the one list the gate reads, each lane's kept
       # only for the threads in its own task file (no agent answers for
       # another lane's thread); an unreadable answer file counts as none.
+      # Recorded now: every lane's run writes the same execution file.
+      - if: always() && steps.agent-careful.outputs.execution_file != ''
+        name: Record the cost of the careful lane
+        uses: mark-brannan/.github/.github/actions/headless-run-cost@main
+        with:
+          execution-file: ${{ steps.agent-careful.outputs.execution_file }}
+          what: claude-fixer
+          model: ${{ env.FIXER_MODEL_CAREFUL }}
+          pr: ${{ env.PR }}
+          fields: '{"head_sha":"${{ steps.target.outputs.head-sha || github.event.pull_request.head.sha }}","lane":"careful"}'
+
       - if: "!cancelled() && steps.plan.outcome == 'success'"
         name: Gather the lanes' answers
         env:
@@ -3310,36 +3343,6 @@ jobs:
             --marker "$marker" --sign "🤖 claude-fixer · $FIXER_MODEL · low · run $GITHUB_RUN_ID" --out "$FIXER_DIR/conflict-comment.md"
           { echo "### Claude fixer: the conflict"; echo; cat "$FIXER_DIR/conflict-comment.md"; } >> "$GITHUB_STEP_SUMMARY"
           gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@"$FIXER_DIR/conflict-comment.md" >/dev/null
-
-      - if: always() && steps.agent.outputs.execution_file != ''
-        name: Record the cost of the fixer
-        uses: mark-brannan/.github/.github/actions/headless-run-cost@main
-        with:
-          execution-file: ${{ steps.agent.outputs.execution_file }}
-          what: claude-fixer
-          model: ${{ env.FIXER_MODEL }}
-          pr: ${{ env.PR }}
-          fields: '{"head_sha":"${{ steps.target.outputs.head-sha || github.event.pull_request.head.sha }}","lane":"easy"}'
-
-      - if: always() && steps.agent-mechanical.outputs.execution_file != ''
-        name: Record the cost of the mechanical lane
-        uses: mark-brannan/.github/.github/actions/headless-run-cost@main
-        with:
-          execution-file: ${{ steps.agent-mechanical.outputs.execution_file }}
-          what: claude-fixer
-          model: ${{ env.FIXER_MODEL_MECHANICAL }}
-          pr: ${{ env.PR }}
-          fields: '{"head_sha":"${{ steps.target.outputs.head-sha || github.event.pull_request.head.sha }}","lane":"mechanical"}'
-
-      - if: always() && steps.agent-careful.outputs.execution_file != ''
-        name: Record the cost of the careful lane
-        uses: mark-brannan/.github/.github/actions/headless-run-cost@main
-        with:
-          execution-file: ${{ steps.agent-careful.outputs.execution_file }}
-          what: claude-fixer
-          model: ${{ env.FIXER_MODEL_CAREFUL }}
-          pr: ${{ env.PR }}
-          fields: '{"head_sha":"${{ steps.target.outputs.head-sha || github.event.pull_request.head.sha }}","lane":"careful"}'
 
       - if: always() && hashFiles('headless-run.jsonl') != ''
         uses: actions/upload-artifact@v7.0.2
