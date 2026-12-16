@@ -94,6 +94,8 @@ name: Claude PR Review
 #         types: [created]
 #       pull_request_review:
 #         types: [submitted]
+#       issue_comment: # zizmor: ignore[dangerous-triggers] <why, as in the callers>
+#         types: [created]
 #     permissions:
 #       contents: read
 #       pull-requests: write
@@ -101,6 +103,18 @@ name: Claude PR Review
 #       id-token: write
 #     jobs:
 #       review:
+#         # Comment events pass only from a person the repository names or a
+#         # review bot it uses, and a review's only on its own pull requests.
+#         if: >-
+#           github.event_name == 'pull_request' ||
+#           (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+#             github.event.comment.user.type == 'User' && !contains(github.event.comment.body, '🤖') &&
+#             contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) ||
+#           (github.event.pull_request.head.repo.full_name == github.repository && (
+#             contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
+#               github.event.comment.author_association || github.event.review.author_association) ||
+#             contains(fromJSON('["claude[bot]", "mark-brannan-agent[bot]", "github-advanced-security[bot]"]'),
+#               github.event.comment.user.login || github.event.review.user.login)))
 #         uses: mark-brannan/.github/.github/workflows/claude-review.yml@main
 #         secrets:
 #           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -2311,9 +2325,8 @@ jobs:
   # Whether a comment or a review starts the fixer, decided here, outside the
   # fixer's concurrency group: there a burst of events that would skip could
   # cancel the pending fixer that does the work. The `if` passes only what can
-  # add work: a new thread (not a reply), a review with a body or asking for
-  # changes, a person's top-level comment that is not an agent's signed note
-  # (🤖). The first step drops any author who is
+  # add work: a new thread (not a reply), a person's review with a body, a
+  # person's top-level comment that is not an agent's signed note (🤖). The first step drops any author who is
   # not a trusted source (fixer.py `trusted`), without a reply. A new thread or
   # review goes while no review run of this head is in flight; one posted while
   # it runs is that run's fixer's, and taken here, a fix committed after the
@@ -2329,7 +2342,7 @@ jobs:
         (github.event_name == 'pull_request_review_comment' && github.event.action == 'created' &&
          !github.event.comment.in_reply_to_id) ||
         (github.event_name == 'pull_request_review' && github.event.action == 'submitted' &&
-         (github.event.review.body || github.event.review.state == 'changes_requested')) ||
+         github.event.review.user.type == 'User' && github.event.review.body) ||
         (github.event_name == 'issue_comment' && github.event.action == 'created' &&
          github.event.issue.pull_request && github.event.comment.user.type == 'User' &&
          !contains(github.event.comment.body, '🤖')))
@@ -2836,8 +2849,12 @@ jobs:
           # the last push is the author's).
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --paginate --jq '[.[].commit | {message, date: .committer.date}]' \
             | jq -s 'add // []' > "$FIXER_DIR/commits.json"
-          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-            | jq -s 'add // []' > "$FIXER_DIR/asks.json"
+          # Top-level comments and review bodies, both read as asks; a review
+          # takes an `r` before its id, which is another number space.
+          { gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate \
+              --jq '[.[] | {id: "r\(.id)", body, user, author_association, created_at: .submitted_at, html_url}]'
+          } | jq -s 'add // []' > "$FIXER_DIR/asks.json"
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename' > "$FIXER_DIR/files.txt"
           # A person is trusted only with write access, read once per login
           # per run; an association alone can be a read-only member.
@@ -3330,6 +3347,7 @@ jobs:
           NOTE: ${{ steps.update.outputs.note }}
           BODY_FAILURE: ${{ steps.plan.outputs.body-failure }}
           APP_TOKEN: ${{ steps.token.outputs.token }}
+          LANE_OUTCOMES: easy=${{ steps.agent.outcome }} mechanical=${{ steps.agent-mechanical.outcome }} careful=${{ steps.agent-careful.outcome }}
         run: |
           set -euo pipefail
           printf '%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" | sha256sum -c --quiet
@@ -3361,6 +3379,13 @@ jobs:
                 || echo "::warning::could not resolve the thread of review comment $id"
             fi
           done
+          # A lane that crashed or timed out left its threads like a cautious
+          # model would; the other lanes' fixes are in, and the check goes red.
+          failed=$(tr ' ' '\n' <<<"$LANE_OUTCOMES" | sed -n 's/=failure$//p' | paste -sd, -)
+          if [ -n "$failed" ]; then
+            echo "::error::the fixer's $failed lane failed (its threads were left); see this run's log"
+            exit 1
+          fi
 
       # One signed comment on the conflict, from the merge step's sorting or
       # the check after the model, with the push's sha or why it failed.

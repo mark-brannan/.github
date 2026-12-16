@@ -48,8 +48,8 @@ taken thread gets a lane, which picks the model that works it:
               that is not [easy]: no fix, a reply handing it to the owner (a
               bot's word on a governing document is evidence, not a decision)
 
-A top-level comment on the pull request from a person with write access is
-an ask on the whole pull request: posted since the head's last commit that
+A top-level comment or a review body on the pull request from a person
+with write access is an ask on the whole pull request: posted since the head's last commit that
 is not the fixer's, and not yet answered (the fixer's reply carries
 ASK_MARK). An agent's signed note (🤖) and a command to another bot (a
 comment opening with `/` or `@`) are not asks. An ask is routed like a
@@ -126,7 +126,7 @@ LANES_TRAILER = "Claude-Fixer-Lanes:"
 # The fixer's reply to an ask carries this, so a later run does not take the
 # ask again. Only the workflow token's replies count: anyone can comment.
 ASK_MARK = "<!-- claude-fixer-ask {} -->"
-ASK_ANSWERED = re.compile(r"<!-- claude-fixer-ask (\d+) -->")
+ASK_ANSWERED = re.compile(r"<!-- claude-fixer-ask (r?\d+) -->")
 ASK_REPLIER = "github-actions[bot]"
 NOT_AN_ASK = re.compile(r"^\s*[/@]")
 
@@ -288,8 +288,10 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_
         total = (n.get("comments") or {}).get("totalCount", len(comments))
         # A reply from a trusted source answers the thread; anyone else's is
         # neither read nor counted, since anyone may reply on a public PR.
+        # The fixer's own reply (the workflow token's) answers it too.
         repliers = sorted({(c.get("author") or {}).get("login") or "?" for c in comments[1:]
-                           if source(c, trusted_bots, writers)})
+                           if source(c, trusted_bots, writers)
+                           or ((c.get("author") or {}).get("login") or "") == ASK_REPLIER.removesuffix("[bot]")})
         why = None
         if people_only and who != "person":
             why = "the head is the fixer's own commit, and a bot's finding on it is not fixed again"
@@ -338,8 +340,8 @@ def since_of(commits):
 
 
 def pr_asks(comments, since, writers, skipped=None):
-    """The pull request's top-level comments (REST issue comments) that ask
-    the fixer for a change, as plan's threads, path None. See the module's
+    """The pull request's top-level comments (REST issue comments) and review
+    bodies (id `r<id>`) that ask the fixer for a change, as plan's threads, path None. See the module's
     docstring for which count. `skipped` collects (url, reason) for a
     person's ask that is passed over for its age."""
     answered = {m for c in comments if (c.get("user") or {}).get("login") == ASK_REPLIER
@@ -350,8 +352,8 @@ def pr_asks(comments, since, writers, skipped=None):
         first = {"author": {"login": user.get("login"), "__typename": user.get("type")},
                  "authorAssociation": c.get("author_association")}
         body = c.get("body") or ""
-        if (source(first, frozenset(), writers) != "person" or "🤖" in body or NOT_AN_ASK.match(body)
-                or str(c.get("id")) in answered):
+        if (source(first, frozenset(), writers) != "person" or not body.strip() or "🤖" in body
+                or NOT_AN_ASK.match(body) or str(c.get("id")) in answered):
             continue
         made = when(c.get("created_at"))
         if since is not None and (made is None or made < since):

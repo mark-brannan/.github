@@ -296,6 +296,15 @@ class Lanes(unittest.TestCase):
         t["comments"]["nodes"][1] = owner
         self.assertEqual(r.plan([t]), [])
 
+    def test_the_fixers_own_reply_ends_a_thread(self):
+        r = Repo({"a.py": "1\n"})
+        t = node(1, "a.py", 1, "🤖 [decide] keep both?")
+        t["comments"]["nodes"].append({"databaseId": 901, "url": "u", "body": "🤖 Left for the owner: ...",
+                                       "authorAssociation": "NONE", "author": {"login": "github-actions", "__typename": "Bot"},
+                                       "originalCommit": {"oid": HEAD}})
+        t["comments"]["totalCount"] = 2
+        self.assertEqual(r.plan([t]), [])
+
     def test_a_caller_trusts_its_own_review_bot(self):
         r = Repo({"a.py": "1\n"})
         Path(r.tmp("threads.json")).write_text(json.dumps([node(1, "a.py", 1, "fix", login="some-reviewer[bot]")]))
@@ -775,6 +784,15 @@ class Asks(unittest.TestCase):
         self.assertEqual(lanes(["a.py", "CLAUDE.md"], "Rename x"), {"careful"})
         res = r.plan([], asks=[ask(1, "[decide] keep both?")], files=["a.py"], commits=PUSHED)
         self.assertEqual([(t["lane"], t["status"], t["path"]) for t in res], [("owner", "owner", None)])
+
+    def test_a_persons_review_body_is_an_ask_and_its_answer_mark_ends_it(self):
+        r = Repo({"a.py": "1\n"})
+        review = dict(ask(1, "Please rename x."), id="r55")
+        res = r.plan([], asks=[review, ask(2, "")], files=["a.py"], commits=PUSHED)
+        self.assertEqual([t["thread_id"] for t in res], ["ask-r55"])
+        mark = {"id": 3, "body": "🤖 Fixed\n\n<!-- claude-fixer-ask r55 -->", "created_at": "2026-12-16T12:30:00Z",
+                "user": {"login": "github-actions[bot]", "type": "Bot"}, "author_association": "NONE"}
+        self.assertEqual(r.plan([], asks=[review, mark], files=["a.py"], commits=PUSHED), [])
 
     def test_the_round_cap_leaves_an_ask(self):
         r = Repo({"a.py": "1\n"})
