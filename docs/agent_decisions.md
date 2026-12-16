@@ -197,3 +197,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261216t202233z
 - callers subscribe the fixer to pull_request_review_comment and pull_request_review, not issue_comment (zizmor dangerous-triggers high; top-level comments carry no thread) Undo: add issue_comment to a caller; the gate already handles it ([#155](https://github.com/mark-brannan/.github/pull/155))
+
+### 20261216t202236z
+- every [blocker] and all prose findings route to the Opus lane; a bot's non-[easy] finding on a governing document gets a hand-off reply, no fix Undo: one line in fixer.py lane() ([#155](https://github.com/mark-brannan/.github/pull/155))
