@@ -209,3 +209,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261216t215440z
 - accept the comment-gate in-flight window (push-to-gate minute, issue_comment runs) as a risk rather than widen 18 caller PRs' permissions Undo: hold comment-gate on the runs API, adding actions: read to every caller ([#155](https://github.com/mark-brannan/.github/pull/155))
+
+### 20261216t221521z
+- A review skipped because the PR changes its caller workflow passes with a NOT REVIEWED warning instead of failing. Undo: revert the commit on claude-review.yml ([#159](https://github.com/mark-brannan/.github/pull/159))
