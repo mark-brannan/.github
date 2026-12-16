@@ -203,3 +203,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261216t202239z
 - Sonnet/Opus fixer lanes capped at 3 rounds per PR (1 on a governing PR); trusted bots claude, mark-brannan-agent, github-advanced-security, coderabbitai, copilot-pull-request-reviewer Undo: fixer-max-rounds input; TRUSTED_BOTS in fixer.py ([#155](https://github.com/mark-brannan/.github/pull/155))
+
+### 20261216t205908z
+- an ask is a person's top-level comment posted since the last non-fixer push; signed, / and @ comments are not asks; a governing or prose-only PR sends it to Opus Undo: pr_asks() in fixer.py ([#155](https://github.com/mark-brannan/.github/pull/155))
