@@ -200,3 +200,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261216t202236z
 - every [blocker] and all prose findings route to the Opus lane; a bot's non-[easy] finding on a governing document gets a hand-off reply, no fix Undo: one line in fixer.py lane() ([#155](https://github.com/mark-brannan/.github/pull/155))
+
+### 20261216t202239z
+- Sonnet/Opus fixer lanes capped at 3 rounds per PR (1 on a governing PR); trusted bots claude, mark-brannan-agent, github-advanced-security, coderabbitai, copilot-pull-request-reviewer Undo: fixer-max-rounds input; TRUSTED_BOTS in fixer.py ([#155](https://github.com/mark-brannan/.github/pull/155))
