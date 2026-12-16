@@ -1678,6 +1678,15 @@ jobs:
               || { echo "::error::could not list the pull request's files, so why no review ran is unknown"; exit 1; }
             if grep -qxF "$caller" <<<"$files"; then
               echo "::warning::NOT REVIEWED: this pull request changes $caller, so claude-code-action skipped it. Read the diff yourself before merging"
+              # Post the notice on the PR, once, where the merger reads it.
+              marker='<!-- claude-review-not-reviewed -->'
+              existing=$(gh api "repos/${{ github.repository }}/issues/$PR/comments" --paginate --jq '.[].body') \
+                || { echo "::error::could not list the pull request's comments, so whether the not-reviewed notice is posted is unknown"; exit 1; }
+              if ! grep -qF "$marker" <<<"$existing"; then
+                gh pr comment "$PR" --repo "${{ github.repository }}" --body "$marker
+          NOT REVIEWED: this pull request changes \`$caller\`, so claude-code-action skipped it. Read the diff yourself before merging." \
+                  || { echo "::error::could not post the not-reviewed notice on the pull request"; exit 1; }
+              fi
               exit 0
             fi
           fi
