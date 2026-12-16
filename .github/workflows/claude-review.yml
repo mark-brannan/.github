@@ -246,8 +246,8 @@ name: Claude PR Review
 #
 # The fixer also runs on a new comment or review, so a fix lands within
 # minutes of the finding, from whatever source, rather than at the next push.
-# A caller that listens to `pull_request_review_comment` and
-# `pull_request_review` (and, if it must, `issue_comment`, below) starts only
+# A caller that listens to `pull_request_review_comment`,
+# `pull_request_review` and `issue_comment` starts only
 # the fixer (the `comment-gate` job decides), on the pull request's live
 # head, for a trusted
 # author: a person the repository names (owner, member, collaborator) whose
@@ -263,13 +263,20 @@ name: Claude PR Review
 # workflow token, which starts no workflow. A burst of comments queues one
 # pending fixer per pull request (the fixer's group); each skipped entrant
 # costs a gate job of seconds. A `pull_request_review_comment` or
-# `pull_request_review` run reports on the pull request's head. The shipped
-# callers leave `issue_comment` out: a top-level comment carries no thread for
-# the fixer to take, zizmor rates the trigger high (dangerous-triggers: it
-# runs with secrets on any commenter's word, fork pull requests included), and
-# its run's checks attach to the default branch's last commit, not the pull
-# request. The gate still takes one, from a trusted author, for a caller that
-# subscribes.
+# `pull_request_review` run reports on the pull request's head.
+#
+# A top-level comment (`issue_comment`, on a pull request) from a person
+# with write access is an ask on the whole pull request: fixer.py routes it
+# like a thread and lets its agent edit the pull request's files, and the
+# fixer answers it in a comment of its own. Bots' top-level comments, an
+# agent's signed note (🤖) and a command to another bot (`/` or `@` first)
+# are not asks. zizmor rates the trigger high (dangerous-triggers): it runs
+# with secrets on any commenter's word, a fork's pull request included, and
+# carries no pull_request payload to test. The callers' job `if` lets
+# through only a person the repository names, and here the gate reads that
+# person's write access and the pull request's head repository from the API
+# before the fixer starts; a fork's pull request stops there. Its run's
+# checks attach to the default branch's last commit, not the pull request.
 
 on:
   workflow_call:
@@ -2305,15 +2312,16 @@ jobs:
   # fixer's concurrency group: there a burst of events that would skip could
   # cancel the pending fixer that does the work. The `if` passes only what can
   # add work: a new thread (not a reply), a review with a body or asking for
-  # changes, a top-level comment (not the agent App's, which are its sessions'
-  # notes; its threads still count). The first step drops any author who is
+  # changes, a person's top-level comment that is not an agent's signed note
+  # (🤖). The first step drops any author who is
   # not a trusted source (fixer.py `trusted`), without a reply. A new thread or
   # review goes while no review run of this head is in flight; one posted while
   # it runs is that run's fixer's, and taken here, a fix committed after the
   # first thread would leave the rest on an old head. An `issue_comment` run
   # cannot read the pull request's cache, so a top-level comment goes as it is.
-  # A fork's pull request goes no further: the `if` reads the event, and an
-  # `issue_comment` run's fork test is the fixer's `target` step, through the API.
+  # A fork's pull request goes no further: the `if` reads the event, and on
+  # an `issue_comment` run the `own` step reads the pull request from the API
+  # (the fixer's `target` step tests it again).
   comment-gate:
     if: >-
       inputs.pr-number == '' && (github.event_name == 'issue_comment' ||
@@ -2323,12 +2331,14 @@ jobs:
         (github.event_name == 'pull_request_review' && github.event.action == 'submitted' &&
          (github.event.review.body || github.event.review.state == 'changes_requested')) ||
         (github.event_name == 'issue_comment' && github.event.action == 'created' &&
-         github.event.issue.pull_request && github.event.comment.user.login != 'mark-brannan-agent[bot]'))
+         github.event.issue.pull_request && github.event.comment.user.type == 'User' &&
+         !contains(github.event.comment.body, '🤖')))
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    # Read a person's permission here (repository metadata); nothing else.
+    # Read a person's permission and the pull request; nothing else.
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       go: ${{ steps.go.outputs.go }}
     steps:
@@ -2352,6 +2362,16 @@ jobs:
           python3 "$SCRIPT" trusted --login "$LOGIN" --kind "$KIND" --association "$ASSOCIATION" \
             --permission "$perm" --trusted-bots "$BOTS" >> "$GITHUB_OUTPUT"
 
+      - if: steps.who.outputs.trusted == 'true' && github.event_name == 'issue_comment'
+        name: Read whether the pull request is this repository's own
+        id: own
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          repo=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.head.repo.full_name' 2>/dev/null) || repo=""
+          if [ "$repo" = "$GITHUB_REPOSITORY" ]; then echo "own=true"; else echo "own=false"; fi >> "$GITHUB_OUTPUT"
+
       - if: steps.who.outputs.trusted == 'true' && github.event_name != 'issue_comment'
         name: Find whether this head's review run is in flight
         id: inflight
@@ -2374,12 +2394,15 @@ jobs:
         id: go
         env:
           TRUSTED: ${{ steps.who.outputs.trusted }}
+          OWN: ${{ steps.own.outputs.own }}
           INFLIGHT: ${{ steps.inflight.outputs.cache-hit }}
           DONE: ${{ steps.done.outputs.cache-hit }}
         run: |
           go=false
           if [ "$TRUSTED" != true ]; then
             why="the author is not a trusted source"
+          elif [ "$OWN" = false ]; then
+            why="the pull request is not this repository's own"
           elif [ "$INFLIGHT" = true ] && [ "$DONE" != true ]; then
             why="a review run of this head is in flight; its fixer takes this"
           else
@@ -2394,7 +2417,9 @@ jobs:
   # paragraph) to Haiku; any other finding on code to Sonnet; prose, a
   # [blocker], or a person's finding on a governing document to Opus, told to
   # keep what a rule requires as it is; a [decide] finding, or a bot's on a
-  # governing document, to the owner, with a reply and no fix. An [easy] or a
+  # governing document, to the owner, with a reply and no fix. A person's
+  # top-level comment is an ask on the whole pull request (see the header),
+  # routed the same way and answered in a comment. An [easy] or a
   # person's ```suggestion fence is applied by script, a
   # ```body-old / ```body-new pair replaces that exact text in the pull
   # request's body by script, the rest go to their lane's model, each allowed
@@ -2492,6 +2517,13 @@ jobs:
           judgment, or you are not sure. A left thread stays open for a
           person; leaving is always safe.
         Edit no other file; you cannot.
+
+        A finding with `scope` and `paths` in place of a path and line is
+        a person's comment on the whole pull request: do what it asks, in
+        those files only. If it asks for no change (a note, thanks, an
+        approval, a question), reject it with why "asks for no change".
+        Leaving it undoes every edit to its files, so leave it only when
+        you cannot do what it asks.
 
         Then write your answers, as a JSON array, to the answer file with
         the Edit tool, one object per finding: {"thread_id": "...", "done": true}
@@ -2800,14 +2832,20 @@ jobs:
           # every body thread for the author.
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -j '.body // ""' > "$FIXER_DIR/pr-body.md" \
             || rm -f "$FIXER_DIR/pr-body.md"
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --paginate --jq '[.[].commit.message]' \
+          # Each commit's message (the round cap) and date (an ask older than
+          # the last push is the author's).
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --paginate --jq '[.[].commit | {message, date: .committer.date}]' \
             | jq -s 'add // []' > "$FIXER_DIR/commits.json"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+            | jq -s 'add // []' > "$FIXER_DIR/asks.json"
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename' > "$FIXER_DIR/files.txt"
           # A person is trusted only with write access, read once per login
           # per run; an association alone can be a read-only member.
-          jq -r '[.[] | .comments.nodes[] | select(.author.__typename == "User"
-                   and (.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))) | .author.login] | unique | .[]' \
-            "$FIXER_DIR/threads.json" | while IFS= read -r login; do
+          { jq -r '.[] | .comments.nodes[] | select(.author.__typename == "User"
+                   and (.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))) | .author.login' "$FIXER_DIR/threads.json"
+            jq -r '.[] | select(.user.type == "User" and (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))
+                   | .user.login' "$FIXER_DIR/asks.json"
+          } | sort -u | while IFS= read -r login; do
             perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$login/permission" --jq '.role_name' 2>/dev/null) || continue
             case "$perm" in admin|maintain|write) echo "$login" ;; esac
           done > "$FIXER_DIR/writers.txt"
@@ -2817,7 +2855,7 @@ jobs:
             --pr-body "$FIXER_DIR/pr-body.md" --body-out "$FIXER_DIR/pr-body.new.md" \
             --trusted-bots "$FIXER_BOTS" --max-rounds "$MAX_ROUNDS" \
             --commits "$FIXER_DIR/commits.json" --files "$FIXER_DIR/files.txt" \
-            --writers "$FIXER_DIR/writers.txt" --out "$FIXER_DIR/plan.json"
+            --writers "$FIXER_DIR/writers.txt" --asks "$FIXER_DIR/asks.json" --out "$FIXER_DIR/plan.json"
           # Step outputs are out of the agent's reach: the steps after it check
           # the script and the plan against these before running either.
           {
@@ -2828,17 +2866,20 @@ jobs:
           # One task list and one answer file per lane, so each lane's agent
           # sees and edits only its own files (fixer.py gives a file one lane).
           # Edit on exactly the files its threads name; the leading / makes
-          # //<abs path> for its own answer file.
+          # //<abs path> for its own answer file. An ask's per-file entries
+          # are one task, with its paths.
           total=0
           for lane in easy mechanical careful; do
-            jq --arg l "$lane" '[.[] | select(.status == "agent" and .lane == $l) | {thread_id, path, line: .end, finding: .body}]' \
+            jq --arg l "$lane" '[.[] | select(.status == "agent" and .lane == $l)] | group_by(.thread_id)
+              | map(if .[0].ask then {thread_id: .[0].thread_id, scope: "the whole pull request", paths: map(.path), finding: .[0].body}
+                    else .[0] | {thread_id, path, line: .end, finding: .body} end)' \
               "$FIXER_DIR/plan.json" > "$FIXER_DIR/tasks-$lane.json"
             echo '[]' > "$FIXER_DIR/agent-$lane.json"
             n=$(jq length "$FIXER_DIR/tasks-$lane.json")
             total=$((total + n))
             echo "tasks-$lane=$n" >> "$GITHUB_OUTPUT"
             tools=$(jq -r --arg ans "$FIXER_DIR/agent-$lane.json" \
-              '[.[] | .path // empty | "Edit(/\(.))"] + ["Edit(/\($ans))"] | unique | join(",")' "$FIXER_DIR/tasks-$lane.json")
+              '[.[] | (.path // empty), (.paths // [])[] | "Edit(/\(.))"] + ["Edit(/\($ans))"] | unique | join(",")' "$FIXER_DIR/tasks-$lane.json")
             echo "edit-tools-$lane=$tools" >> "$GITHUB_OUTPUT"
           done
           echo "tasks=$total" >> "$GITHUB_OUTPUT"
@@ -3304,6 +3345,12 @@ jobs:
           jq -r '.summary' "$FIXER_DIR/report.json" >> "$GITHUB_STEP_SUMMARY"
           jq -c '.replies[]' "$FIXER_DIR/report.json" | while IFS= read -r r; do
             id=$(jq -r .comment_id <<<"$r")
+            # An ask has no thread: its answer is a comment on the pull request.
+            if [ "$(jq -r '.kind // ""' <<<"$r")" = ask ]; then
+              jq -r .body <<<"$r" | gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@- >/dev/null \
+                || echo "::warning::could not answer the comment $id"
+              continue
+            fi
             jq -r .body <<<"$r" | gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments/$id/replies" -F body=@- >/dev/null \
               || { echo "::warning::could not reply on review comment $id"; continue; }
             # A fixed or rejected thread needs no one's eye: resolved once its

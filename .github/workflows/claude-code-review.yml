@@ -16,12 +16,6 @@ name: Claude PR Review
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # A new review thread or review starts only the shared workflow's fixer,
-  # which works the finding in minutes; the shared workflow says whose it takes.
-  pull_request_review_comment:
-    types: [created]
-  pull_request_review:
-    types: [submitted]
 
 # The called workflow asks for exactly these; a caller may grant no less.
 permissions:
@@ -32,17 +26,6 @@ permissions:
 
 jobs:
   review:
-    # Comment and review events reach the shared workflow, and its secrets,
-    # only on this repository's own pull requests (a fork's gets nothing) and
-    # only from a person the repository names or a review bot it uses; the
-    # shared workflow then checks the person's write access before it acts.
-    if: >-
-      github.event_name == 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository && (
-        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
-          github.event.comment.author_association || github.event.review.author_association) ||
-        contains(fromJSON('["claude[bot]", "mark-brannan-agent[bot]", "github-advanced-security[bot]"]'),
-          github.event.comment.user.login || github.event.review.user.login)))
     uses: mark-brannan/.github/.github/workflows/claude-review.yml@main
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

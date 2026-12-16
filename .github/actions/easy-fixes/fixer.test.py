@@ -72,14 +72,22 @@ class Repo:
     def tmp(self, name):
         return str(Path(self.root, "..", name).resolve())
 
-    def plan(self, nodes, head_message=None, pr_body=None, writers=("mark-brannan",)):
+    def plan(self, nodes, head_message=None, pr_body=None, writers=("mark-brannan",), asks=None, files=None,
+             commits=None):
         Path(self.tmp("threads.json")).write_text(json.dumps(nodes))
         Path(self.tmp("writers.txt")).write_text("".join(f"{w}\n" for w in writers))
         extra = ["--writers", self.tmp("writers.txt")]
+        for flag, name, data in (("--asks", "asks.json", asks), ("--commits", "commits.json", commits)):
+            if data is not None:
+                Path(self.tmp(name)).write_text(json.dumps(data))
+                extra += [flag, self.tmp(name)]
+        if files is not None:
+            Path(self.tmp("files.txt")).write_text("".join(f"{f}\n" for f in files))
+            extra += ["--files", self.tmp("files.txt")]
         Path(self.tmp("body-out.md")).unlink(missing_ok=True)
         if pr_body is not None:
             Path(self.tmp("body.md")).write_bytes(pr_body.encode())
-            extra = ["--pr-body", self.tmp("body.md"), "--body-out", self.tmp("body-out.md")]
+            extra += ["--pr-body", self.tmp("body.md"), "--body-out", self.tmp("body-out.md")]
         if head_message is not None:
             Path(self.tmp("msg.txt")).write_text(head_message)
             extra += ["--head-message", self.tmp("msg.txt")]
@@ -714,6 +722,119 @@ class CommentWorkflow(unittest.TestCase):
             name = next(ln for ln in head.splitlines() if ln.startswith("    name:"))
             self.assertRegex(name, r"\$\{\{ \(github\.event_name == 'issue_comment' \|\| startsWith\(github\.event_name, "
                                    r"'pull_request_review'\)\) && '[^']+ \(not on a comment\)' \|\|", job)
+
+
+def ask(i, body, login="mark-brannan", kind="User", assoc="OWNER", at="2026-12-16T12:00:00Z"):
+    return {"id": 900 + i, "html_url": f"https://x/c{i}", "body": body, "created_at": at,
+            "user": {"login": login, "type": kind}, "author_association": assoc}
+
+
+PUSHED = [{"message": "feat: a thing", "date": "2026-12-16T11:00:00Z"},
+          {"message": "fix: apply 1 review finding(s)\n\nClaude-Fixer-Run: 9", "date": "2026-12-16T13:00:00Z"}]
+
+
+class Asks(unittest.TestCase):
+    def test_only_a_writers_new_unanswered_ask_is_taken(self):
+        r = Repo({"a.py": "1\n"})
+        answered = ask(6, "rename x")
+        res = r.plan([], asks=[
+            ask(1, "Rename x to y everywhere."),
+            ask(2, "Rename x", login="stranger", assoc="NONE"),
+            ask(3, "Rename x", login="reader", assoc="COLLABORATOR"),  # not in writers: read only
+            ask(4, "Rename x", login="claude", kind="Bot"),
+            ask(5, "Rename x", at="2026-12-16T10:00:00Z"),  # before the last commit not the fixer's
+            answered,
+            {"id": 1, "body": "🤖 Fixed in abc\n\n<!-- claude-fixer-ask 906 -->", "created_at": "2026-12-16T12:30:00Z",
+             "user": {"login": "github-actions[bot]", "type": "Bot"}, "author_association": "NONE"},
+            # Anyone else's mark answers nothing.
+            ask(7, "Also y", ), {"id": 2, "body": "<!-- claude-fixer-ask 907 -->", "created_at": "2026-12-16T12:30:00Z",
+                                 "user": {"login": "stranger", "type": "User"}, "author_association": "NONE"},
+            ask(8, "🤖 Head is now abc. 🤖 claude-opus-5-5 · medium · 1a2b3c4d"),
+            ask(9, "@mergifyio queue"),
+            ask(10, "/retest"),
+        ], files=["a.py"], commits=PUSHED)
+        self.assertEqual(sorted(t["thread_id"] for t in res), ["ask-901", "ask-907"])
+        self.assertTrue(all(t["status"] == "agent" and t["path"] == "a.py" for t in res))
+
+    def test_an_ask_spans_every_editable_file_and_pulls_every_agent_into_its_lane(self):
+        r = Repo({"a.py": "1\n", "b.py": "1\n", ".claude/x.json": "{}\n"})
+        res = r.plan([node(1, "a.py", 1, "🤖 [nit] [easy] t1")],
+                     asks=[ask(1, "Use snake_case in both files.")],
+                     files=["a.py", "b.py", ".claude/x.json", "gone.py"], commits=PUSHED)
+        mine = [t for t in res if t.get("ask")]
+        self.assertEqual(sorted(t["path"] for t in mine), ["a.py", "b.py"])
+        self.assertEqual({t["lane"] for t in res}, {"mechanical"})
+
+    def test_an_ask_routes_by_its_tags_and_the_pull_requests_files(self):
+        r = Repo({"a.py": "1\n", "CLAUDE.md": "x\n", "README.md": "x\n"})
+        lanes = lambda files, body: {t["lane"] for t in r.plan([], asks=[ask(1, body)], files=files, commits=PUSHED)}
+        self.assertEqual(lanes(["a.py"], "[nit] [easy] typo in a.py"), {"easy"})
+        self.assertEqual(lanes(["a.py"], "Rename x"), {"mechanical"})
+        self.assertEqual(lanes(["a.py", "README.md"], "Rename x"), {"mechanical"})
+        self.assertEqual(lanes(["README.md"], "Tighten the intro"), {"careful"})
+        self.assertEqual(lanes(["a.py", "CLAUDE.md"], "Rename x"), {"careful"})
+        res = r.plan([], asks=[ask(1, "[decide] keep both?")], files=["a.py"], commits=PUSHED)
+        self.assertEqual([(t["lane"], t["status"], t["path"]) for t in res], [("owner", "owner", None)])
+
+    def test_the_round_cap_leaves_an_ask(self):
+        r = Repo({"a.py": "1\n"})
+        commits = [{"message": f"fix\n\nClaude-Fixer-Run: {i}\nClaude-Fixer-Lanes: mechanical",
+                    "date": "2026-12-16T09:00:00Z"} for i in range(3)] + PUSHED[:1]
+        res = r.plan([], asks=[ask(1, "Rename x")], files=["a.py"], commits=commits)
+        self.assertEqual([t["status"] for t in res], ["left"])
+        self.assertIn("round cap", res[0]["why"])
+
+    def test_a_done_ask_keeps_its_edits_and_gets_one_marked_pull_request_comment(self):
+        r = Repo({"a.py": "x\n", "b.py": "x\n"})
+        r.plan([], asks=[ask(1, "Rename x to y")], files=["a.py", "b.py"], commits=PUSHED)
+        r.write("a.py", "y\n")
+        res = r.gate([{"thread_id": "ask-901", "done": True}])
+        self.assertEqual([a["path"] for a in res["additions"]], ["a.py"])
+        self.assertEqual([(t["thread_id"], t["status"], t["paths"]) for t in res["threads"]],
+                         [("ask-901", "fixed", ["a.py", "b.py"])])
+        rep = r.run("report", "--gate", self.gate_file(r, res), "--sha", "abc", "--sign", SIGN)
+        self.assertEqual(len(rep["replies"]), 1)
+        reply = rep["replies"][0]
+        self.assertEqual((reply["kind"], reply["resolve"]), ("ask", False))
+        self.assertTrue(reply["body"].startswith("🤖 On https://x/c1: Fixed in abc"), reply["body"])
+        self.assertTrue(reply["body"].endswith("<!-- claude-fixer-ask 901 -->"))
+
+    def test_a_rejected_ask_keeps_no_edit_of_its_own_but_spares_the_threads(self):
+        r = Repo({"a.py": "1\n", "b.py": "x\n"})
+        r.plan([node(1, "a.py", 1, "🤖 [should] capitalise")],
+               asks=[ask(1, "Thanks, looks good.")], files=["a.py", "b.py"], commits=PUSHED)
+        r.write("a.py", "ONE\n")
+        r.write("b.py", "stray\n")
+        res = r.gate([{"thread_id": "T1", "done": True},
+                      {"thread_id": "ask-901", "rejected": True, "why": "asks for no change"}])
+        self.assertEqual([a["path"] for a in res["additions"]], ["a.py"])
+        self.assertEqual(r.read("b.py"), "x\n")
+        st = {t["thread_id"]: t["status"] for t in res["threads"]}
+        self.assertEqual(st, {"T1": "fixed", "ask-901": "rejected"})
+
+    def test_a_left_ask_undoes_the_edits_on_its_files(self):
+        r = Repo({"a.py": "1\n"})
+        r.plan([node(1, "a.py", 1, "🤖 [should] capitalise")],
+               asks=[ask(1, "Restructure it")], files=["a.py"], commits=PUSHED)
+        r.write("a.py", "ONE\n")
+        res = r.gate([{"thread_id": "T1", "done": True},
+                      {"thread_id": "ask-901", "done": False, "why": "needs judgment"}])
+        self.assertEqual(res["additions"], [])
+        self.assertEqual({t["thread_id"]: t["status"] for t in res["threads"]}, {"T1": "left", "ask-901": "left"})
+
+    def test_an_untouched_rejected_ask_reports_rejected(self):
+        r = Repo({"a.py": "1\n"})
+        r.plan([], asks=[ask(1, "LGTM")], files=["a.py"], commits=PUSHED)
+        res = r.gate([{"thread_id": "ask-901", "rejected": True, "why": "asks for no change"}])
+        self.assertEqual([(t["status"], t["why"]) for t in res["threads"]], [("rejected", "asks for no change")])
+        rep = r.run("report", "--gate", self.gate_file(r, res), "--sign", SIGN)
+        self.assertIn("Rejected by the fixer: asks for no change. No change made.", rep["replies"][0]["body"])
+        self.assertNotIn("resolves the thread", rep["replies"][0]["body"])
+
+    @staticmethod
+    def gate_file(r, res):
+        Path(r.tmp("gate.json")).write_text(json.dumps(res))
+        return r.tmp("gate.json")
 
 
 class Body(unittest.TestCase):

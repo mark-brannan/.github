@@ -9,7 +9,9 @@ where the tests reach it.
           suggestion fences applied to the checkout and
           the agent's line numbers moved past them; a body-old/body-new
           fence pair replaced in the pull request's body text; on a head
-          the fixer itself committed, a person's threads only
+          the fixer itself committed, a person's threads only; and the
+          pull request's top-level comments that ask for a change (asks,
+          below)
   gate    after the agent: every changed tracked path named by a
           taken thread is kept (unless the base branch changed it since the
           review), every other one reverted; a file the agent
@@ -46,8 +48,19 @@ taken thread gets a lane, which picks the model that works it:
               that is not [easy]: no fix, a reply handing it to the owner (a
               bot's word on a governing document is evidence, not a decision)
 
+A top-level comment on the pull request from a person with write access is
+an ask on the whole pull request: posted since the head's last commit that
+is not the fixer's, and not yet answered (the fixer's reply carries
+ASK_MARK). An agent's signed note (🤖) and a command to another bot (a
+comment opening with `/` or `@`) are not asks. An ask is routed like a
+thread, by its tags; on a pull request that touches a governing document,
+or only prose, it goes to careful. Its agent may edit any file the pull
+request changes, and its one reply goes on the pull request, since a
+top-level comment has no thread to reply in or resolve.
+
 All of a file's agent threads go to the highest lane among them, so no two
-agents edit one file. The mechanical and careful lanes stop at a round cap
+agents edit one file; with an ask, which may edit every file, all the agent
+threads go to one lane. The mechanical and careful lanes stop at a round cap
 counted from the fixer's own commits on the pull request: one round on a
 pull request that touches a governing document, which waits on the owner's
 yes anyway.
@@ -77,6 +90,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 EASY = re.compile(r"^\s*(?:🤖\s*)?\[(?:nit|should)\]\s*\[easy\]")
@@ -109,6 +123,12 @@ LANES = ("easy", "mechanical", "careful")
 TRAILER = "Claude-Fixer-Run:"
 # A fix commit's lanes; the round cap counts the commits whose lanes go past easy.
 LANES_TRAILER = "Claude-Fixer-Lanes:"
+# The fixer's reply to an ask carries this, so a later run does not take the
+# ask again. Only the workflow token's replies count: anyone can comment.
+ASK_MARK = "<!-- claude-fixer-ask {} -->"
+ASK_ANSWERED = re.compile(r"<!-- claude-fixer-ask (\d+) -->")
+ASK_REPLIER = "github-actions[bot]"
+NOT_AN_ASK = re.compile(r"^\s*[/@]")
 
 
 # A thread's path reaches the agent's --allowedTools, so only plain path
@@ -300,6 +320,57 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_
     return out
 
 
+def when(stamp):
+    try:
+        return datetime.fromisoformat((stamp or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def since_of(commits):
+    """When the pull request's newest commit that is not the fixer's was
+    made (its `date`), or None. A comment older than that was written
+    against an earlier head; the fixer's own commit does not age one out."""
+    for c in reversed(commits):
+        if isinstance(c, dict) and not by_fixer(c.get("message")):
+            return when(c.get("date"))
+    return None
+
+
+def pr_asks(comments, since, writers, skipped=None):
+    """The pull request's top-level comments (REST issue comments) that ask
+    the fixer for a change, as plan's threads, path None. See the module's
+    docstring for which count. `skipped` collects (url, reason) for a
+    person's ask that is passed over for its age."""
+    answered = {m for c in comments if (c.get("user") or {}).get("login") == ASK_REPLIER
+                for m in ASK_ANSWERED.findall(c.get("body") or "")}
+    out = []
+    for c in comments:
+        user = c.get("user") or {}
+        first = {"author": {"login": user.get("login"), "__typename": user.get("type")},
+                 "authorAssociation": c.get("author_association")}
+        body = c.get("body") or ""
+        if (source(first, frozenset(), writers) != "person" or "🤖" in body or NOT_AN_ASK.match(body)
+                or str(c.get("id")) in answered):
+            continue
+        made = when(c.get("created_at"))
+        if since is not None and (made is None or made < since):
+            if skipped is not None:
+                skipped.append((c.get("html_url", ""), "posted before the head's last commit"))
+            continue
+        out.append({
+            "thread_id": f"ask-{c['id']}",
+            "comment_id": c["id"],
+            "url": c.get("html_url", ""),
+            "path": None, "start": None, "end": None, "side": "RIGHT",
+            "body": body,
+            "source": "person",
+            "lane": lane(body, None, "person"),
+            "ask": True,
+        })
+    return out
+
+
 def eol_of(line):
     if line.endswith("\r\n"):
         return "\r\n"
@@ -401,11 +472,18 @@ def action_reset(path):
 
 
 def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bots=TRUSTED_BOTS, cap_why=None,
-         writers=frozenset()):
+         writers=frozenset(), asks=(), files=()):
     """`moved` is the paths a merge with the base changed in the checkout
     before the plan: the review's line numbers on them may no longer hold.
-    `cap_why`, when set, is why the lanes past easy are not run (round_cap)."""
+    `cap_why`, when set, is why the lanes past easy are not run (round_cap).
+    `asks` are pr_asks' threads; `files` the pull request's changed paths,
+    the files an ask's agent may edit."""
     threads = review_threads(nodes, head, skipped, trusted_bots, people_only=by_fixer(head_message), writers=writers)
+    for t in asks:
+        if t["lane"] != "owner" and files and (any(governing(f) for f in files)
+                                               or all(f.lower().endswith(PROSE) for f in files)):
+            t["lane"] = "careful"
+        threads.append(t)
     by_path = {}
     for t in threads:
         fences = suggestions(t["body"])
@@ -427,7 +505,7 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
             t.update(status="not-taken", why="the merge with the base changed this file, so the review's lines may not hold")
         elif t["lane"] != "easy" and cap_why:
             t.update(status="left", why=cap_why)
-        elif not fences or not scripted:
+        elif t.get("ask") or not fences or not scripted:
             t.update(status="agent")
         elif len(fences) > 1:
             t.update(status="not-taken", why="more than one suggestion fence")
@@ -442,6 +520,21 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
     # checkout before its model starts, so an agent would edit the base's
     # text, and a suggestion applied here would be overwritten under it.
     reset = "claude-code-action puts the base branch's copy of this path in place before its model runs"
+    # An ask becomes one entry per file its agent may edit (gate and report
+    # join them back): the pull request's files, less the unsafe, the moved,
+    # the deleted and those the action resets.
+    expanded = []
+    for t in threads:
+        if not (t.get("ask") and t.get("status") == "agent"):
+            expanded.append(t)
+            continue
+        own = [f for f in files if not path_problem(root, f) and f not in moved and not action_reset(f)
+               and (Path(root) / f).is_file()]
+        if not own:
+            t.update(status="left", why="the pull request changes no file the fixer's agent can edit")
+            expanded.append(t)
+        expanded += [dict(t, path=f) for f in own]
+    threads = expanded
     for t in threads:
         if t.get("status") == "agent" and action_reset(t["path"] or ""):
             t.update(status="left", why=f"{reset}, so the fixer's agent cannot edit the pull request's version")
@@ -451,10 +544,13 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
             for t in by_path.pop(path):
                 t.pop("suggestion", None)
                 t.update(status="left", why=f"an agent runs in this job, and {reset}, which would undo the suggestion")
-    # One agent per file: every agent thread on it goes to its highest lane.
+    # One agent per file: every agent thread on it goes to its highest lane;
+    # with an ask, which may edit every file, every agent thread goes to one.
     top = {}
     for t in agents:
         top[t["path"]] = max(top.get(t["path"], 0), LANES.index(t["lane"]))
+    if any(t.get("ask") for t in agents):
+        top = dict.fromkeys(top, max(top.values()))
     for t in agents:
         t["lane"] = LANES[top[t["path"]]]
     replaced = {path: apply_file(root, path, ts) for path, ts in by_path.items()}
@@ -507,10 +603,16 @@ def gate(threads, agent, root, moved=()):
     and the files to commit."""
     answers = {a.get("thread_id"): a for a in agent if isinstance(a, dict)}
     agent_threads = [t for t in threads if t.get("status") == "agent"]
+
+    def done(t):
+        return answers.get(t["thread_id"], {}).get("done") is True
+
     # A rejected thread counts as unfinished here: a rejection says the file
     # needs no change for it, so an edit to that file is not trusted either.
+    # A rejected ask does not: it spans every file, and says only that the
+    # comment asked for no change; it lets no edit in either.
     unfinished = {t["path"] for t in agent_threads
-                  if answers.get(t["thread_id"], {}).get("done") is not True}
+                  if not done(t) and not (t.get("ask") and answers.get(t["thread_id"], {}).get("rejected") is True)}
     # A file the agent edited while leaving one of its threads unfinished
     # loses all the agent's edits: a half edit must not ride in on another
     # thread's fix.
@@ -528,7 +630,7 @@ def gate(threads, agent, root, moved=()):
             undone[p] = "the agent edited it but left a thread on it unfinished, so its edit was undone"
             touched_unfinished.discard(p)
     allowed = {t["path"] for t in threads if t.get("status") == "fixed"}
-    allowed |= {t["path"] for t in agent_threads if t["path"] not in unfinished}
+    allowed |= {t["path"] for t in agent_threads if t["path"] not in unfinished and (done(t) or not t.get("ask"))}
     kept, reverted = [], {}
     for path, deleted in changed_tracked(root):
         if path in moved:
@@ -579,8 +681,44 @@ def gate(threads, agent, root, moved=()):
     additions = [{"path": p,
                   "contents": base64.b64encode((Path(root) / p).read_bytes()).decode()}
                  for p in kept]
-    return {"threads": threads, "additions": additions,
+    return {"threads": collapse(threads), "additions": additions,
             "reverted": [{"path": p, "why": w} for p, w in reverted.items()]}
+
+
+def collapse(threads):
+    """Each ask's per-file entries joined back into one, in place of the
+    first: fixed when any file was, rejected when every one was, else the
+    first other outcome. Its files are listed in `paths`."""
+    out, parts = [], {}
+    for t in threads:
+        if not t.get("ask"):
+            out.append(t)
+            continue
+        if t["thread_id"] not in parts:
+            parts[t["thread_id"]] = []
+            out.append(t["thread_id"])
+        parts[t["thread_id"]].append(t)
+    res = []
+    for x in out:
+        if isinstance(x, dict):
+            res.append(x)
+            continue
+        ps = parts[x]
+        one = {k: v for k, v in ps[0].items() if k not in ("base", "base_contents", "why", "how")}
+        one["path"] = None
+        one["paths"] = sorted({p["path"] for p in ps if p.get("path")} | {q for p in ps for q in p.get("paths") or []})
+        fixed = next((p for p in ps if p["status"] == "fixed"), None)
+        if fixed:
+            one.update(status="fixed", how=fixed.get("how"))
+        elif all(p["status"] == "rejected" for p in ps):
+            one.update(status="rejected", why=ps[0].get("why"))
+        else:
+            p = next(p for p in ps if p["status"] != "rejected")
+            one.update(status=p["status"], why=p.get("why"))
+            if p.get("how"):
+                one["how"] = p["how"]
+        res.append(one)
+    return res
 
 
 def lane_answers(lane_dir):
@@ -608,6 +746,7 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None):
     thread no agent worked is signed `sign`."""
     signs = signs or {}
     replies = []
+    threads = collapse(threads)
     for t in threads:
         if t["status"] == "body":
             if body_failure:
@@ -620,6 +759,8 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None):
             text = "🤖 Fixed in the pull request's body (the body-old text replaced by the body-new text)."
         elif t["status"] == "fixed":
             text = f"🤖 Fixed in {sha} ({'suggestion applied' if t.get('how') == 'suggestion' else 'agent edit'})."
+        elif t["status"] == "rejected" and t.get("ask"):
+            text = f"🤖 Rejected by the fixer: {t['why'].rstrip('.')}. No change made."
         elif t["status"] == "rejected":
             text = (f"🤖 Rejected by the fixer: {t['why'].rstrip('.')}. No change made; the fixer resolves the "
                     "thread, so reopen it if the finding stands.")
@@ -632,6 +773,13 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None):
         if note:
             text += f"\n\n{note}"
         signed = signs.get(t.get("lane"), sign) if t.get("agent") else sign
+        if t.get("ask"):
+            # No thread to reply in: a comment on the pull request, naming
+            # the ask, with the mark that keeps a later run off it.
+            text = f"🤖 On {t.get('url') or 'a comment'}: " + text.removeprefix("🤖 ")
+            replies.append({"comment_id": t["comment_id"], "kind": "ask", "thread_id": t["thread_id"],
+                            "body": f"{text}\n\n{signed}\n\n{ASK_MARK.format(t['comment_id'])}", "resolve": False})
+            continue
         replies.append({"comment_id": t["comment_id"], "body": f"{text}\n\n{signed}",
                         "thread_id": t["thread_id"], "resolve": t["status"] in ("fixed", "rejected")})
     counts = {k: sum(t["status"] == k for t in threads) for k in ("fixed", "rejected", "not-taken", "left", "owner")}
@@ -643,7 +791,7 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None):
         md += ["| thread | path | lane | outcome | why |", "|---|---|---|---|---|"]
         for t in threads:
             why = (t.get("why") or t.get("how") or "").replace("|", "\\|")
-            md.append(f"| [{t['comment_id']}]({t.get('url', '')}) | {t.get('path') or ''} | {t.get('lane', '')} "
+            md.append(f"| [{t['comment_id']}]({t.get('url', '')}) | {t.get('path') or ('whole PR' if t.get('ask') else '')} | {t.get('lane', '')} "
                       f"| {t['status']} | {why} |")
     return {"replies": replies, "summary": "\n".join(md) + "\n", "counts": counts}
 
@@ -863,6 +1011,7 @@ def main(argv=None):
     p.add_argument("--files", help="file of the pull request's changed paths, one per line")
     p.add_argument("--max-rounds", type=int, default=3, help="fixer rounds past easy on one pull request")
     p.add_argument("--writers", help="file of the people's logins (one per line) the API says can write here")
+    p.add_argument("--asks", help="file holding the pull request's top-level comments (REST issue comments) as a JSON array")
     p.add_argument("--out", required=True)
     g = sub.add_parser("gate")
     g.add_argument("--plan", required=True)
@@ -950,14 +1099,18 @@ def main(argv=None):
             moved = set()
         skipped = []
         bots = trusted_bots(a.trusted_bots)
+        # Commits are messages, or {message, date} objects (the date dates
+        # the asks).
         commits = json.loads(Path(a.commits).read_text()) if a.commits else []
+        messages = [c if isinstance(c, str) else (c or {}).get("message", "") for c in commits]
         files = Path(a.files).read_text().splitlines() if a.files else []
-        cap_why = round_cap(commits, files, a.max_rounds)
+        cap_why = round_cap(messages, files, a.max_rounds)
         writers = set(Path(a.writers).read_text().split()) if a.writers else set()
-        res = plan(nodes, a.head, a.root, msg, moved, skipped, bots, cap_why, writers)
+        asks = pr_asks(json.loads(Path(a.asks).read_text()), since_of(commits), writers, skipped) if a.asks else []
+        res = plan(nodes, a.head, a.root, msg, moved, skipped, bots, cap_why, writers, asks, files)
         if skipped and os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-                f.write("".join(f"- skipped thread {u}: {w}\n" for u, w in skipped))
+                f.write("".join(f"- skipped {u}: {w}\n" for u, w in skipped))
         try:
             pr_body = Path(a.pr_body).read_text() if a.pr_body else None
         except OSError:
