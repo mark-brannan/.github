@@ -1670,6 +1670,9 @@ jobs:
           fi
           if [ -n "$refusals" ]; then
             printf '%s\n' "$refusals" | sed 's/^/::error::/'
+          elif [ -z "$EXEC" ]; then
+            # A step that succeeds with no session is the action skipping itself.
+            echo "::error::claude-code-action ran no review session; see the warning in the review step. A pull request that changes its caller workflow is always skipped: expected, and it clears once merged"
           else
             echo "::error::the review posted no summary, and the session shows no refused gh pr comment call"
           fi
