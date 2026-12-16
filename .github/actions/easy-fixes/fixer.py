@@ -4,11 +4,12 @@
 that decides which thread is taken and which path may be committed lives here,
 where the tests reach it.
 
-  plan    the review threads (GraphQL nodes) -> this head's open [easy] threads,
+  plan    the review threads (GraphQL nodes) -> this head's open, unanswered
+          threads from a trusted source, each routed to a lane (below),
           suggestion fences applied to the checkout and
           the agent's line numbers moved past them; a body-old/body-new
-          fence pair replaced in the pull request's body text; nothing on
-          a head the fixer itself committed
+          fence pair replaced in the pull request's body text; on a head
+          the fixer itself committed, a person's threads only
   gate    after the agent: every changed tracked path named by a
           taken thread is kept (unless the base branch changed it since the
           review), every other one reverted; a file the agent
@@ -27,8 +28,29 @@ thread is resolved. `rejected`: the agent is sure the finding is moot or
 invalid, gives its reason, made no edit to the file, and saw the file as the
 head has it (no suggestion applied to it in this run); the reply says
 rejected and why, and the thread is resolved, so the rejection is on the
-record like a fix. `left` and `not-taken`: a reply says why, and the thread
-stays open.
+record like a fix. `left`, `not-taken` and `owner`: a reply says why, and
+the thread stays open.
+
+A trusted source is a person the repository names (author association
+OWNER, MEMBER or COLLABORATOR) or a review bot in TRUSTED_BOTS or the
+caller's list; every other thread is passed over in silence, since anyone
+can comment on a public pull request and the fixer edits on the text. Each
+taken thread gets a lane, which picks the model that works it:
+
+  easy        tagged [easy]: a fence the script applies, or the small model
+  mechanical  any other finding on code: the mid model
+  careful     prose (markdown and text), a [blocker], or a person's finding on
+              a governing document: the large model, told to keep what a
+              rule requires as it is
+  owner       a [decide] finding, or a bot's finding on a governing document
+              that is not [easy]: no fix, a reply handing it to the owner (a
+              bot's word on a governing document is evidence, not a decision)
+
+All of a file's agent threads go to the highest lane among them, so no two
+agents edit one file. The mechanical and careful lanes stop at a round cap
+counted from the fixer's own commits on the pull request: one round on a
+pull request that touches a governing document, which waits on the owner's
+yes anyway.
 
 When the branch conflicts with its base, the job merges the base in first and
 these decide whether a small model may resolve what git left:
@@ -48,6 +70,7 @@ roll-up says so.
 """
 import argparse
 import base64
+import fnmatch
 import hashlib
 import json
 import os
@@ -61,10 +84,27 @@ FENCE = re.compile(r"^```suggestion[ \t]*\r?\n(.*?)^```[ \t]*\r?$", re.S | re.M)
 # A fix to the pull request's body: the reviewer gives the exact text there
 # now and the text to put in its place. No model writes the body.
 BODY_FENCE = re.compile(r"^```body-(old|new)[ \t]*\r?\n(.*?)^```[ \t]*\r?$", re.S | re.M)
-BOT_LOGINS = {"claude", "claude[bot]"}
+# Review bots whose threads are taken, by GraphQL login (no `[bot]`): the
+# review, the agent App's sessions, code scanning, and the review Apps a
+# repository may add. A caller adds its own with `--trusted-bots`.
+TRUSTED_BOTS = {"claude", "mark-brannan-agent", "github-advanced-security",
+                "coderabbitai", "copilot-pull-request-reviewer"}
+TRUSTED_PEOPLE = {"OWNER", "MEMBER", "COLLABORATOR"}
+DECIDE = re.compile(r"\[decide\]", re.I)
+BLOCKER = re.compile(r"^\s*(?:🤖\s*)?\[blocker\]")
+# The governing-document class: claude-review.yml's design_path and the
+# claude repo's mixed-loops design set, as fnmatch globs (`*` crosses `/`).
+GOVERNING = ("CLAUDE.md", "*/CLAUDE.md", "AGENTS.md", ".claude/rules/*", ".claude/docs/*",
+             "rules/*", "docs/decisions.md", "docs/references.md", "docs/adr/*", "*.adr.md",
+             "docs/curia/*", "skills/curia/*", "skills/agora/*", ".claude/skills/curia/*",
+             ".claude/skills/agora/*", "hooks/*-requirements.md")
+PROSE = (".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc")
+LANES = ("easy", "mechanical", "careful")
 # Every fixer commit carries this trailer, and a head that does is not fixed
-# again: the fixer never answers its own commit.
+# again on a bot's word: the fixer never answers its own commit.
 TRAILER = "Claude-Fixer-Run:"
+# A fix commit's lanes; the round cap counts the commits whose lanes go past easy.
+LANES_TRAILER = "Claude-Fixer-Lanes:"
 
 
 # A thread's path reaches the agent's --allowedTools, so only plain path
@@ -160,32 +200,76 @@ def head_line(text, sha):
     return text[:m.start(1)] + sha[:len(m.group(1))] + text[m.end(1):]
 
 
-def easy_threads(nodes, head, skipped=None):
-    """This head's unresolved claude[bot] threads whose finding is tagged
-    [easy], with no reply yet (a reply means someone, or an earlier fixer
-    run, has already answered it). `skipped`, when given, collects a
-    (url, reason) for each [easy] bot thread that is passed over."""
+def source(first, trusted_bots=TRUSTED_BOTS):
+    """`person`, `bot`, or None for a comment from no trusted source. A login
+    alone is not enough: `claude` is also a User account, and anyone can
+    comment on a public PR."""
+    author = first.get("author") or {}
+    login = (author.get("login") or "").removesuffix("[bot]")
+    if author.get("__typename") == "Bot":
+        return "bot" if login in trusted_bots else None
+    if author.get("__typename") == "User" and first.get("authorAssociation") in TRUSTED_PEOPLE:
+        return "person"
+    return None
+
+
+def trusted_bots(extra=""):
+    """TRUSTED_BOTS and a caller's own, comma- or space-separated."""
+    return TRUSTED_BOTS | {b.removesuffix("[bot]") for b in (extra or "").replace(",", " ").split()}
+
+
+def governing(path):
+    return bool(path) and any(fnmatch.fnmatchcase(path, g) for g in GOVERNING)
+
+
+def lane(body, path, who):
+    """The lane a finding goes to (see the module's docstring), or `owner`."""
+    if EASY.match(body):
+        return "easy"
+    if DECIDE.search(body):
+        return "owner"
+    if governing(path):
+        return "careful" if who == "person" else "owner"
+    if (path or "").lower().endswith(PROSE) or BLOCKER.match(body):
+        return "careful"
+    return "mechanical"
+
+
+OWNER_WHY = {
+    "decide": "it asks for a decision, which is the owner's",
+    "governing": "a bot's finding on a governing document is evidence, not a decision; the owner or the "
+                 "authoring session takes it",
+}
+
+
+def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_only=False):
+    """This head's unresolved threads from a trusted source, with no reply yet
+    (a reply means someone, or an earlier fixer run, has already answered
+    it), each with its lane. `people_only` takes a person's threads alone (a
+    head the fixer committed). `skipped`, when given, collects a (url,
+    reason) for each trusted thread that is passed over; an untrusted one is
+    passed over unlisted."""
     out = []
     for n in nodes:
         comments = (n.get("comments") or {}).get("nodes") or []
         if not comments:
             continue
         first = comments[0]
-        author = first.get("author") or {}
-        # A login alone is not enough: `claude` is also a User account, and
-        # anyone can comment on a public PR.
-        if (author.get("__typename") != "Bot" or author.get("login") not in BOT_LOGINS
-                or not EASY.match(first.get("body") or "")):
+        who = source(first, trusted_bots)
+        if who is None:
             continue
+        body = first.get("body") or ""
         total = (n.get("comments") or {}).get("totalCount", len(comments))
         why = None
-        if n.get("isResolved"):
+        if people_only and who != "person":
+            why = "the head is the fixer's own commit, and a bot's finding on it is not fixed again"
+        elif n.get("isResolved"):
             why = "resolved"
         elif (first.get("originalCommit") or {}).get("oid") != head:
             why = "not this head"
         elif total != 1:
-            who = sorted({(c.get("author") or {}).get("login") or "?" for c in comments[1:]})
-            why = "replied by " + (", ".join(who) or "someone")
+            repliers = sorted({(c.get("author") or {}).get("login") or "?" for c in comments[1:]})
+            why = "replied by " + (", ".join(repliers) or "someone")
         if why:
             if skipped is not None:
                 skipped.append((first.get("url", ""), why))
@@ -198,7 +282,9 @@ def easy_threads(nodes, head, skipped=None):
             "start": n.get("originalStartLine") or n.get("originalLine"),
             "end": n.get("originalLine"),
             "side": n.get("diffSide") or "RIGHT",
-            "body": first["body"],
+            "body": body,
+            "source": who,
+            "lane": lane(body, n.get("path"), who),
         })
     return out
 
@@ -280,19 +366,46 @@ def by_fixer(message):
     return any(ln.strip().startswith(TRAILER) for ln in (message or "").splitlines())
 
 
-def plan(nodes, head, root, head_message="", moved=(), skipped=None):
+def round_cap(commits, files, max_rounds):
+    """Why the mechanical and careful lanes sit this run out, or None.
+    `commits` is the pull request's commit messages, `files` its changed
+    paths; a round is a fixer commit whose lanes go past easy."""
+    rounds = 0
+    for msg in commits:
+        for ln in (msg or "").splitlines():
+            if ln.strip().startswith(LANES_TRAILER):
+                if set(ln.split(":", 1)[1].replace(",", " ").split()) - {"easy"}:
+                    rounds += 1
+                break
+    cap = 1 if any(governing(f) for f in files) else max_rounds
+    if rounds < cap:
+        return None
+    why = "it touches a governing document, which waits on the owner's yes" if cap == 1 and max_rounds != 1 else ""
+    return (f"the fixer's round cap for this pull request is spent ({rounds} of {cap}"
+            + (f"; {why}" if why else "") + ")")
+
+
+def action_reset(path):
+    return any(path == p or path.startswith(p + "/") for p in ACTION_RESETS)
+
+
+def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bots=TRUSTED_BOTS, cap_why=None):
     """`moved` is the paths a merge with the base changed in the checkout
-    before the plan: the review's line numbers on them may no longer hold."""
-    if by_fixer(head_message):
-        return []
-    threads = easy_threads(nodes, head, skipped)
+    before the plan: the review's line numbers on them may no longer hold.
+    `cap_why`, when set, is why the lanes past easy are not run (round_cap)."""
+    threads = review_threads(nodes, head, skipped, trusted_bots, people_only=by_fixer(head_message))
     by_path = {}
     for t in threads:
         fences = suggestions(t["body"])
         path = t["path"]
         edit = body_edit(t["body"])
         problem = path_problem(root, path) if path else None
-        if isinstance(edit, str):
+        # The script applies an [easy] fence, or a person's; a bot's other
+        # fence is a proposal its lane's agent weighs.
+        scripted = t["lane"] == "easy" or t["source"] == "person"
+        if t["lane"] == "owner":
+            t.update(status="owner", why=OWNER_WHY["decide" if DECIDE.search(t["body"]) else "governing"])
+        elif isinstance(edit, str):
             t.update(status="not-taken", why=edit)
         elif edit:
             t.update(status="body", old=edit[0], new=edit[1])
@@ -300,7 +413,9 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None):
             t.update(status="not-taken", why=problem)
         elif path in moved:
             t.update(status="not-taken", why="the merge with the base changed this file, so the review's lines may not hold")
-        elif not fences:
+        elif t["lane"] != "easy" and cap_why:
+            t.update(status="left", why=cap_why)
+        elif not fences or not scripted:
             t.update(status="agent")
         elif len(fences) > 1:
             t.update(status="not-taken", why="more than one suggestion fence")
@@ -311,6 +426,25 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None):
         else:
             t["suggestion"] = fences[0]
             by_path.setdefault(path, []).append(t)
+    # claude-code-action puts the base branch's copy of these paths in the
+    # checkout before its model starts, so an agent would edit the base's
+    # text, and a suggestion applied here would be overwritten under it.
+    reset = "claude-code-action puts the base branch's copy of this path in place before its model runs"
+    for t in threads:
+        if t.get("status") == "agent" and action_reset(t["path"] or ""):
+            t.update(status="left", why=f"{reset}, so the fixer's agent cannot edit the pull request's version")
+    agents = [t for t in threads if t.get("status") == "agent"]
+    if agents:
+        for path in [p for p in by_path if action_reset(p)]:
+            for t in by_path.pop(path):
+                t.pop("suggestion", None)
+                t.update(status="left", why=f"an agent runs in this job, and {reset}, which would undo the suggestion")
+    # One agent per file: every agent thread on it goes to its highest lane.
+    top = {}
+    for t in agents:
+        top[t["path"]] = max(top.get(t["path"], 0), LANES.index(t["lane"]))
+    for t in agents:
+        t["lane"] = LANES[top[t["path"]]]
     replaced = {path: apply_file(root, path, ts) for path, ts in by_path.items()}
     for t in threads:
         t.pop("suggestion", None)
@@ -405,6 +539,7 @@ def gate(threads, agent, root, moved=()):
         if st == "fixed" and t["path"] not in kept:
             t.update(status="not-taken", why=f"its change was reverted: {reverted.get(t['path'], 'no change')}")
         elif st == "agent":
+            t["agent"] = True
             a = answers.get(t["thread_id"])
             if a is None:
                 t.update(status="left", why="the agent gave no answer for it")
@@ -436,10 +571,13 @@ def gate(threads, agent, root, moved=()):
             "reverted": [{"path": p, "why": w} for p, w in reverted.items()]}
 
 
-def report(threads, sha, failure, sign, note="", body_failure=""):
+def report(threads, sha, failure, sign, note="", body_failure="", signs=None):
     """One reply per thread and the roll-up. A fix without a commit is `left`;
     so is a body edit that was not saved. A fixed or rejected thread is marked
-    to be resolved; every other one stays open for the author."""
+    to be resolved; every other one stays open for the author, or the owner.
+    `signs` maps a lane to the signature of the model that worked it; a
+    thread no agent worked is signed `sign`."""
+    signs = signs or {}
     replies = []
     for t in threads:
         if t["status"] == "body":
@@ -458,21 +596,26 @@ def report(threads, sha, failure, sign, note="", body_failure=""):
                     "thread, so reopen it if the finding stands.")
         elif t["status"] == "not-taken":
             text = f"🤖 Not taken by the fixer: {t['why']}."
+        elif t["status"] == "owner":
+            text = f"🤖 Left for the owner: {t['why']}. The fixer made no change."
         else:
             text = f"🤖 Left for the author: {t.get('why') or 'not attempted'}."
         if note:
             text += f"\n\n{note}"
-        replies.append({"comment_id": t["comment_id"], "body": f"{text}\n\n{sign}",
+        signed = signs.get(t.get("lane"), sign) if t.get("agent") else sign
+        replies.append({"comment_id": t["comment_id"], "body": f"{text}\n\n{signed}",
                         "thread_id": t["thread_id"], "resolve": t["status"] in ("fixed", "rejected")})
-    counts = {k: sum(t["status"] == k for t in threads) for k in ("fixed", "rejected", "not-taken", "left")}
+    counts = {k: sum(t["status"] == k for t in threads) for k in ("fixed", "rejected", "not-taken", "left", "owner")}
     md = ["### Claude fixer", "",
-          f"fixed {counts['fixed']}, rejected {counts['rejected']}, not taken {counts['not-taken']}, left {counts['left']}"
+          f"fixed {counts['fixed']}, rejected {counts['rejected']}, not taken {counts['not-taken']}, left {counts['left']}, "
+          f"for the owner {counts['owner']}"
           + (f"; commit {sha}" if sha else "") + (f"; {note}" if note else ""), ""]
     if threads:
-        md += ["| thread | path | outcome | why |", "|---|---|---|---|"]
+        md += ["| thread | path | lane | outcome | why |", "|---|---|---|---|---|"]
         for t in threads:
             why = (t.get("why") or t.get("how") or "").replace("|", "\\|")
-            md.append(f"| [{t['comment_id']}]({t.get('url', '')}) | {t.get('path') or ''} | {t['status']} | {why} |")
+            md.append(f"| [{t['comment_id']}]({t.get('url', '')}) | {t.get('path') or ''} | {t.get('lane', '')} "
+                      f"| {t['status']} | {why} |")
     return {"replies": replies, "summary": "\n".join(md) + "\n", "counts": counts}
 
 
@@ -686,6 +829,10 @@ def main(argv=None):
     p.add_argument("--moved", help="file of paths (one per line) a merge with the base changed")
     p.add_argument("--pr-body", help="file holding the pull request's body")
     p.add_argument("--body-out", help="where to write the body after the body edits; not written when none applied")
+    p.add_argument("--trusted-bots", default="", help="review bot logins trusted on top of TRUSTED_BOTS, comma- or space-separated")
+    p.add_argument("--commits", help="file holding the pull request's commit messages as a JSON array")
+    p.add_argument("--files", help="file of the pull request's changed paths, one per line")
+    p.add_argument("--max-rounds", type=int, default=3, help="fixer rounds past easy on one pull request")
     p.add_argument("--out", required=True)
     g = sub.add_parser("gate")
     g.add_argument("--plan", required=True)
@@ -700,6 +847,7 @@ def main(argv=None):
     r.add_argument("--note", default="")
     r.add_argument("--body-failure", default="", help="why the edited body was not saved")
     r.add_argument("--sign", required=True)
+    r.add_argument("--signs", default="{}", help="JSON object: lane -> the signature of the model that worked it")
     r.add_argument("--out", required=True)
     c = sub.add_parser("conflicts")
     c.add_argument("--root", default=".")
@@ -723,11 +871,21 @@ def main(argv=None):
     m.add_argument("--sha", default="")
     m.add_argument("--failure", default="")
     m.add_argument("--out", required=True)
+    w = sub.add_parser("trusted", help="whether an event's author is a trusted source; prints trusted=true|false")
+    w.add_argument("--login", default="")
+    w.add_argument("--kind", default="", help="the user's type: User or Bot")
+    w.add_argument("--association", default="", help="the comment's author_association")
+    w.add_argument("--trusted-bots", default="")
     h = sub.add_parser("head-line")
     h.add_argument("--pr-body", required=True, help="file holding the pull request's body")
     h.add_argument("--sha", required=True, help="the fixer's last push")
     h.add_argument("--out", required=True, help="where to write the new body; not written when it would not change")
     a = ap.parse_args(argv)
+    if a.cmd == "trusted":
+        who = source({"author": {"login": a.login, "__typename": a.kind}, "authorAssociation": a.association},
+                     trusted_bots(a.trusted_bots))
+        print(f"trusted={'true' if who else 'false'}")
+        return 0
     if a.cmd == "head-line":
         # Bytes, so the body's line endings come back as they went in.
         new_body = head_line(Path(a.pr_body).read_bytes().decode(errors="replace"), a.sha)
@@ -756,10 +914,14 @@ def main(argv=None):
         except OSError:
             moved = set()
         skipped = []
-        res = plan(nodes, a.head, a.root, msg, moved, skipped)
+        bots = trusted_bots(a.trusted_bots)
+        commits = json.loads(Path(a.commits).read_text()) if a.commits else []
+        files = Path(a.files).read_text().splitlines() if a.files else []
+        cap_why = round_cap(commits, files, a.max_rounds)
+        res = plan(nodes, a.head, a.root, msg, moved, skipped, bots, cap_why)
         if skipped and os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-                f.write("".join(f"- skipped [easy] thread {u}: {w}\n" for u, w in skipped))
+                f.write("".join(f"- skipped thread {u}: {w}\n" for u, w in skipped))
         try:
             pr_body = Path(a.pr_body).read_text() if a.pr_body else None
         except OSError:
@@ -779,7 +941,7 @@ def main(argv=None):
         res = gate(json.loads(Path(a.plan).read_text()), agent if isinstance(agent, list) else [], a.root, moved)
     else:
         doc = json.loads(Path(a.gate).read_text())
-        res = report(doc["threads"], a.sha, a.failure, a.sign, a.note, a.body_failure)
+        res = report(doc["threads"], a.sha, a.failure, a.sign, a.note, a.body_failure, json.loads(a.signs))
     Path(a.out).write_text(json.dumps(res, ensure_ascii=False, indent=1))
     return 0
 

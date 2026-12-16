@@ -16,6 +16,12 @@ name: Claude PR Review
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  # A new review thread or review starts only the shared workflow's fixer,
+  # which works the finding in minutes; the shared workflow says whose it takes.
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
 
 # The called workflow asks for exactly these; a caller may grant no less.
 permissions:

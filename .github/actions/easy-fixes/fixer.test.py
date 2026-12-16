@@ -2,12 +2,14 @@
 # Tests for the fixer job's script. Run:
 # python3 .github/actions/easy-fixes/fixer.test.py
 #
-# What matters: only this head's open, unanswered claude[bot] [easy] threads
-# are taken; a suggestion fence replaces exactly its lines; any path, hooks and
-# workflows included, is fixed like another; an edit no taken thread
+# What matters: only this head's open, unanswered threads from a trusted
+# source are taken, each in its lane; a suggestion fence replaces exactly its
+# lines; any path, hooks and workflows included, is fixed like another; an
+# edit no taken thread
 # names never reaches the commit; every thread gets one reply; and only a
 # fixed thread, or one the fixer is sure is moot or invalid, is resolved.
 import base64
+import importlib.util
 import json
 import os
 import subprocess
@@ -22,12 +24,16 @@ SIGN = "🤖 claude-fixer · run 1"
 
 
 def node(i, path, line, body, start=None, login="claude", commit=HEAD, total=1,
-         resolved=False, side="RIGHT", kind="Bot"):
+         resolved=False, side="RIGHT", kind="Bot", assoc="NONE"):
     return {"id": f"T{i}", "isResolved": resolved, "path": path, "diffSide": side,
             "originalLine": line, "originalStartLine": start,
             "comments": {"totalCount": total, "nodes": [{
                 "databaseId": 100 + i, "url": f"https://x/{i}", "author": {"login": login, "__typename": kind},
-                "body": body, "originalCommit": {"oid": commit}}]}}
+                "authorAssociation": assoc, "body": body, "originalCommit": {"oid": commit}}]}}
+
+
+def person(i, path, line, body, assoc="OWNER", **kw):
+    return node(i, path, line, body, login="mark-brannan", kind="User", assoc=assoc, **kw)
 
 
 def body_fix(old, new):
@@ -144,19 +150,22 @@ class Plan(unittest.TestCase):
         self.assertEqual([t["status"] for t in res], ["not-taken", "not-taken"])
         self.assertEqual(r.read("hooks/y.py"), "1\n")
 
-    def test_only_this_heads_open_unanswered_easy_bot_threads(self):
-        r = Repo({"a.txt": "1\n"})
+    def test_only_this_heads_open_unanswered_trusted_threads(self):
+        r = Repo({"a.py": "1\n"})
         res = r.plan([
-            node(1, "a.txt", 1, "🤖 [nit] fix it"),                      # not [easy]
-            node(2, "a.txt", 1, fence("x\n"), login="someone"),          # not the bot
-            node(7, "a.txt", 1, fence("x\n"), kind="User"),              # a User named claude
-            node(3, "a.txt", 1, fence("x\n"), commit="b" * 40),          # another head
-            node(4, "a.txt", 1, fence("x\n"), total=2),                  # answered
-            node(5, "a.txt", 1, fence("x\n"), resolved=True),            # resolved
-            node(6, "a.txt", 1, "🤖 [should] [easy] say it in words"),   # taken, by the agent
+            node(1, "a.py", 1, "🤖 [should] fix it"),                    # not [easy]: the mechanical lane
+            node(2, "a.py", 1, fence("x\n"), login="someone"),           # a bot no one trusts
+            node(7, "a.py", 1, fence("x\n"), kind="User"),               # a User named claude
+            person(8, "a.py", 1, fence("x\n"), assoc="CONTRIBUTOR"),     # a person the repo does not name
+            person(9, "a.py", 1, fence("x\n"), assoc="NONE"),
+            node(3, "a.py", 1, fence("x\n"), commit="b" * 40),           # another head
+            node(4, "a.py", 1, fence("x\n"), total=2),                   # answered
+            node(5, "a.py", 1, fence("x\n"), resolved=True),             # resolved
+            node(6, "a.py", 1, "🤖 [should] [easy] say it in words"),    # [easy], by the agent
         ])
-        self.assertEqual([(t["thread_id"], t["status"]) for t in res], [("T6", "agent")])
-        self.assertEqual(r.read("a.txt"), "1\n")
+        self.assertEqual([(t["thread_id"], t["status"], t["lane"]) for t in res],
+                         [("T1", "agent", "mechanical"), ("T6", "agent", "mechanical")])
+        self.assertEqual(r.read("a.py"), "1\n")
 
     def test_skipped_easy_threads_are_listed_with_why(self):
         r = Repo({"a.txt": "1\n"})
@@ -217,6 +226,113 @@ class Plan(unittest.TestCase):
         st = {t["thread_id"]: t["status"] for t in res}
         self.assertEqual(st, {"T1": "not-taken", "T2": "fixed", "T3": "not-taken", "T4": "not-taken"})
         self.assertEqual(r.read("a.txt"), "1\ny\n")
+
+
+class Lanes(unittest.TestCase):
+    def lanes(self, res):
+        return [(t["thread_id"], t["status"], t.get("lane")) for t in res]
+
+    def test_each_finding_goes_to_its_lane(self):
+        r = Repo({"a.py": "1\n", "b.py": "1\n", "README.md": "1\n", "rules/x.md": "1\n",
+                  "docs/decisions.md": "1\n", "c.py": "1\n", "d.py": "1\n"})
+        res = r.plan([
+            node(1, "a.py", 1, "🤖 [nit] [easy] rename it"),           # easy
+            node(2, "b.py", 1, "🤖 [should] handle None"),             # mechanical
+            node(3, "README.md", 1, "🤖 [should] say why"),            # prose: careful
+            node(4, "rules/x.md", 1, "🤖 [should] reword the rule"),   # a bot on a governing doc: owner
+            person(5, "docs/decisions.md", 1, "reword this line"),     # a person on one: careful
+            node(6, "c.py", 1, "🤖 [blocker] this loses data"),        # careful
+            node(7, "d.py", 1, "🤖 [should] [decide] which default?"), # owner
+            node(8, "rules/x.md", 1, "🤖 [nit] [easy] typo: teh"),      # a plain error on a governing doc: easy
+        ])
+        self.assertEqual(self.lanes(res), [
+            ("T1", "agent", "easy"), ("T2", "agent", "mechanical"), ("T3", "agent", "careful"),
+            ("T4", "owner", "owner"), ("T5", "agent", "careful"), ("T6", "agent", "careful"),
+            ("T7", "owner", "owner"), ("T8", "agent", "easy")])
+        self.assertIn("evidence, not a decision", res[3]["why"])
+        self.assertIn("decision", res[6]["why"])
+
+    def test_a_file_goes_to_its_highest_lane(self):
+        r = Repo({"a.py": "1\n2\n", "b.py": "1\n"})
+        res = r.plan([node(1, "a.py", 1, "🤖 [nit] [easy] x"), node(2, "a.py", 2, "🤖 [blocker] y"),
+                      node(3, "b.py", 1, "🤖 [nit] [easy] z")])
+        self.assertEqual([t["lane"] for t in res], ["careful", "careful", "easy"])
+
+    def test_a_persons_fence_is_applied_and_a_bots_other_fence_goes_to_its_agent(self):
+        r = Repo({"a.py": "1\n", "b.py": "1\n"})
+        res = r.plan([person(1, "a.py", 1, "use this\n```suggestion\nA\n```\n"),
+                      node(2, "b.py", 1, "🤖 [should] maybe\n```suggestion\nB\n```\n", login="coderabbitai")])
+        self.assertEqual(self.lanes(res), [("T1", "fixed", "mechanical"), ("T2", "agent", "mechanical")])
+        self.assertEqual((r.read("a.py"), r.read("b.py")), ("A\n", "1\n"))
+
+    def test_a_caller_trusts_its_own_review_bot(self):
+        r = Repo({"a.py": "1\n"})
+        Path(r.tmp("threads.json")).write_text(json.dumps([node(1, "a.py", 1, "fix", login="some-reviewer[bot]")]))
+        args = ["plan", "--threads", r.tmp("threads.json"), "--head", HEAD, "--root", r.root]
+        self.assertEqual(r.run(*args), [])
+        self.assertEqual(len(r.run(*args, "--trusted-bots", "other, some-reviewer[bot]")), 1)
+
+    def test_on_the_fixers_own_head_only_a_persons_thread_is_taken(self):
+        r = Repo({"a.py": "1\n"})
+        res = r.plan([node(1, "a.py", 1, "🤖 [should] x"), person(2, "a.py", 1, "please fix y")],
+                     head_message="fix: apply 1 review finding(s)\n\nClaude-Fixer-Run: 42\n")
+        self.assertEqual(self.lanes(res), [("T2", "agent", "mechanical")])
+
+    def test_a_path_the_action_resets_is_not_given_to_an_agent(self):
+        r = Repo({"CLAUDE.md": "1\n", ".claude/x.md": "1\n", "a.py": "1\n"})
+        res = r.plan([person(1, "CLAUDE.md", 1, "reword it")])
+        self.assertEqual(res[0]["status"], "left")
+        self.assertIn("base branch's copy", res[0]["why"])
+        # A fence there is safe only while no agent runs in the job.
+        res = r.plan([node(2, ".claude/x.md", 1, fence("A\n"))])
+        self.assertEqual(res[0]["status"], "fixed")
+        r = Repo({".claude/x.md": "1\n", "a.py": "1\n"})
+        res = r.plan([node(2, ".claude/x.md", 1, fence("A\n")), node(3, "a.py", 1, "🤖 [should] x")])
+        self.assertEqual(self.lanes(res), [("T2", "left", "easy"), ("T3", "agent", "mechanical")])
+        self.assertEqual(r.read(".claude/x.md"), "1\n")
+
+
+class Trusted(unittest.TestCase):
+    def trusted(self, *args):
+        out = subprocess.run(["python3", str(SCRIPT), "trusted", *args], check=True, capture_output=True, text=True)
+        return out.stdout.strip()
+
+    def test_a_named_person_or_a_listed_bot_is_trusted_and_no_one_else(self):
+        self.assertEqual(self.trusted("--login", "mark-brannan", "--kind", "User", "--association", "OWNER"), "trusted=true")
+        self.assertEqual(self.trusted("--login", "pal", "--kind", "User", "--association", "COLLABORATOR"), "trusted=true")
+        self.assertEqual(self.trusted("--login", "drive-by", "--kind", "User", "--association", "CONTRIBUTOR"), "trusted=false")
+        self.assertEqual(self.trusted("--login", "claude[bot]", "--kind", "Bot", "--association", "NONE"), "trusted=true")
+        self.assertEqual(self.trusted("--login", "claude", "--kind", "User", "--association", "NONE"), "trusted=false")
+        self.assertEqual(self.trusted("--login", "any-app[bot]", "--kind", "Bot"), "trusted=false")
+        self.assertEqual(self.trusted("--login", "any-app[bot]", "--kind", "Bot", "--trusted-bots", "any-app[bot]"),
+                         "trusted=true")
+
+
+class RoundCap(unittest.TestCase):
+    MECH = "fix: apply 1 review finding(s)\n\nClaude-Fixer-Run: 1\nClaude-Fixer-Lanes: easy,mechanical\n"
+    EASY = "fix: apply 1 review finding(s)\n\nClaude-Fixer-Run: 2\nClaude-Fixer-Lanes: easy\n"
+
+    def test_rounds_past_easy_are_counted_against_the_cap(self):
+        spec = importlib.util.spec_from_file_location("fixer", SCRIPT)
+        fixer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixer)
+        self.assertIsNone(fixer.round_cap([self.MECH, self.EASY, "a human commit"], ["a.py"], 2))
+        self.assertIn("1 of 1", fixer.round_cap([self.MECH], ["a.py"], 1))
+        self.assertIn("2 of 2", fixer.round_cap([self.MECH, self.MECH], ["a.py"], 2))
+        # A governing document waits on the owner's yes: one round.
+        self.assertIsNone(fixer.round_cap([self.EASY], ["CLAUDE.md"], 3))
+        self.assertIn("governing", fixer.round_cap([self.MECH], ["docs/adr/1.md", "a.py"], 3))
+
+    def test_a_spent_cap_leaves_all_but_easy(self):
+        r = Repo({"a.py": "1\n", "b.py": "1\n"})
+        Path(r.tmp("threads.json")).write_text(json.dumps([
+            node(1, "a.py", 1, "🤖 [nit] [easy] x"), node(2, "b.py", 1, "🤖 [should] y")]))
+        Path(r.tmp("commits.json")).write_text(json.dumps([self.MECH]))
+        Path(r.tmp("files.txt")).write_text("a.py\nb.py\n")
+        res = r.run("plan", "--threads", r.tmp("threads.json"), "--head", HEAD, "--root", r.root,
+                    "--commits", r.tmp("commits.json"), "--files", r.tmp("files.txt"), "--max-rounds", "1")
+        self.assertEqual([(t["status"], t["lane"]) for t in res], [("agent", "easy"), ("left", "mechanical")])
+        self.assertIn("round cap", res[1]["why"])
 
 
 class Gate(unittest.TestCase):
@@ -523,17 +639,20 @@ class CommentWorkflow(unittest.TestCase):
                 if "github.event.pull_request." in expr:
                     self.assertTrue("steps.target.outputs" in expr or "github.event.issue.number" in expr, line)
 
-    def test_a_comment_starts_only_the_fixer_and_only_for_claude_bot(self):
+    def test_a_comment_starts_only_the_fixer_and_only_for_a_trusted_author(self):
         triage = self.WF.index("  triage:\n")
         triage_if = self.WF[triage:self.WF.index("runs-on", triage)]
         self.assertIn("github.event_name != 'issue_comment'", triage_if)
-        self.assertIn("github.event_name != 'pull_request_review_comment'", triage_if)
+        self.assertIn("!startsWith(github.event_name, 'pull_request_review')", triage_if)
         gate = self.WF.index("  comment-gate:\n")
-        gate_if = self.WF[gate:self.WF.index("runs-on", gate)]
-        self.assertIn("github.event.comment.user.login == 'claude[bot]'", gate_if)
-        self.assertIn("github.event.comment.user.type == 'Bot'", gate_if)
-        self.assertIn("github.event_name == 'issue_comment'", gate_if)
-        self.assertIn("github.event_name == 'pull_request_review_comment'", gate_if)
+        gate_job = self.WF[gate:self.WF.index("\n  fixer:\n")]
+        gate_if = gate_job[:gate_job.index("runs-on")]
+        for event in ("issue_comment", "pull_request_review_comment", "pull_request_review"):
+            self.assertIn(f"github.event_name == '{event}'", gate_if)
+        self.assertIn("!github.event.comment.in_reply_to_id", gate_if)
+        # The author's trust is read before anything else, and go needs it.
+        self.assertLess(gate_job.index('"$SCRIPT" trusted'), gate_job.index("actions/cache/restore"))
+        self.assertIn('if [ "$TRUSTED" != true ]', gate_job)
 
     def test_a_comment_that_would_skip_never_enters_the_fixers_group(self):
         # The group keeps one pending job: an entrant that then skips could
@@ -562,8 +681,8 @@ class CommentWorkflow(unittest.TestCase):
             at = self.WF.index(f"\n  {job}:\n")
             head = self.WF[at:self.WF.index("runs-on", at)]
             name = next(ln for ln in head.splitlines() if ln.startswith("    name:"))
-            self.assertRegex(name, r"\$\{\{ \(github\.event_name == 'issue_comment' \|\| github\.event_name == "
-                                   r"'pull_request_review_comment'\) && '[^']+ \(not on a comment\)' \|\|", job)
+            self.assertRegex(name, r"\$\{\{ \(github\.event_name == 'issue_comment' \|\| startsWith\(github\.event_name, "
+                                   r"'pull_request_review'\)\) && '[^']+ \(not on a comment\)' \|\|", job)
 
 
 class Body(unittest.TestCase):
@@ -579,7 +698,7 @@ class Body(unittest.TestCase):
         res = r.gate([])
         self.assertEqual(res["additions"], [])
         rep = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--failure", "nothing to commit", "--sign", SIGN)
-        self.assertEqual(rep["counts"], {"fixed": 2, "rejected": 0, "not-taken": 0, "left": 0})
+        self.assertEqual(rep["counts"], {"fixed": 2, "rejected": 0, "not-taken": 0, "left": 0, "owner": 0})
         self.assertIn("pull request's body", rep["replies"][0]["body"])
 
     def test_text_absent_repeated_or_unreadable_is_left_and_the_body_stays(self):
@@ -611,7 +730,7 @@ class Body(unittest.TestCase):
         r.plan([node(1, "a.txt", 1, body_fix("Head: 1111111", "Head: 2222222"))], pr_body=self.BODY)
         r.gate([])
         rep = r.run("report", "--gate", r.tmp("gate.json"), "--body-failure", "GitHub refused the edit", "--sign", SIGN)
-        self.assertEqual(rep["counts"], {"fixed": 0, "rejected": 0, "not-taken": 0, "left": 1})
+        self.assertEqual(rep["counts"], {"fixed": 0, "rejected": 0, "not-taken": 0, "left": 1, "owner": 0})
         self.assertIn("GitHub refused the edit", rep["replies"][0]["body"])
         self.assertFalse(rep["replies"][0]["resolve"])
 
@@ -655,7 +774,7 @@ class Report(unittest.TestCase):
         r.gate([])
         res = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--failure",
                     "the App token cannot write contents", "--sign", SIGN)
-        self.assertEqual(res["counts"], {"fixed": 0, "rejected": 0, "not-taken": 1, "left": 1})
+        self.assertEqual(res["counts"], {"fixed": 0, "rejected": 0, "not-taken": 1, "left": 1, "owner": 0})
         self.assertEqual([x["comment_id"] for x in res["replies"]], [101, 102])
         self.assertTrue(all(x["body"].endswith(SIGN) for x in res["replies"]))
         res = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "abc1234", "--sign", SIGN)
@@ -663,6 +782,21 @@ class Report(unittest.TestCase):
         self.assertIn("abc1234", res["replies"][0]["body"])
         # Only a fixed thread is resolved; a declined one stays open.
         self.assertEqual([(x["thread_id"], x["resolve"]) for x in res["replies"]], [("T1", True), ("T2", False)])
+
+
+class OwnerAndSigns(unittest.TestCase):
+    def test_an_owner_thread_stays_open_and_each_agent_lane_signs_its_own(self):
+        r = Repo({"a.py": "1\n", "rules/x.md": "1\n"})
+        r.plan([node(1, "a.py", 1, "🤖 [should] y"), node(2, "rules/x.md", 1, "🤖 [should] reword")])
+        r.write("a.py", "2\n")
+        r.gate([{"thread_id": "T1", "done": True}])
+        res = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "abc1234", "--sign", SIGN,
+                    "--signs", json.dumps({"mechanical": "🤖 claude-fixer · sonnet"}))
+        self.assertEqual(res["counts"]["owner"], 1)
+        (fixed, owner) = res["replies"]
+        self.assertTrue(fixed["body"].endswith("🤖 claude-fixer · sonnet") and fixed["resolve"])
+        self.assertTrue(owner["body"].startswith("🤖 Left for the owner") and owner["body"].endswith(SIGN))
+        self.assertFalse(owner["resolve"])
 
 
 class Reject(unittest.TestCase):
