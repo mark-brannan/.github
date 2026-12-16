@@ -194,3 +194,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261212t045510z
 - the review job's secrets check and read-only mint stay a declared copy of the checks job's pair Undo: fold the secrets check and mint into one shared step ([#152](https://github.com/mark-brannan/.github/pull/152))
+
+### 20261216t202233z
+- callers subscribe the fixer to pull_request_review_comment and pull_request_review, not issue_comment (zizmor dangerous-triggers high; top-level comments carry no thread) Undo: add issue_comment to a caller; the gate already handles it ([#155](https://github.com/mark-brannan/.github/pull/155))
