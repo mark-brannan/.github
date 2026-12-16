@@ -206,3 +206,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261216t205908z
 - an ask is a person's top-level comment posted since the last non-fixer push; signed, / and @ comments are not asks; a governing or prose-only PR sends it to Opus Undo: pr_asks() in fixer.py ([#155](https://github.com/mark-brannan/.github/pull/155))
+
+### 20261216t215440z
+- accept the comment-gate in-flight window (push-to-gate minute, issue_comment runs) as a risk rather than widen 18 caller PRs' permissions Undo: hold comment-gate on the runs API, adding actions: read to every caller ([#155](https://github.com/mark-brannan/.github/pull/155))
