@@ -3243,7 +3243,7 @@ jobs:
           body=$(jq -r '.threads[] | select(.status == "fixed") | "- \(.url)"' "$FIXER_DIR/gate.json")
           # The run trailer is how a later run knows this head is the fixer's
           # own; the lanes trailer is what fixer.py's round cap counts.
-          lanes=$(jq -r '[.threads[] | select(.status == "fixed") | .lane // "easy"] | unique | join(",")' "$FIXER_DIR/gate.json")
+          lanes=$(jq -r '[.threads[] | select(.status == "fixed" and .how == "agent") | .lane // "easy"] | unique | join(",")' "$FIXER_DIR/gate.json")
           body=$(printf '%s\n\nClaude-Fixer-Run: %s\nClaude-Fixer-Lanes: %s' "$body" "$GITHUB_RUN_ID" "$lanes")
           for lane in $(jq -r '[.threads[] | select(.how == "agent") | .lane] | unique | .[]' "$FIXER_DIR/gate.json"); do
             case "$lane" in
