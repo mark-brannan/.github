@@ -1641,6 +1641,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           SINCE: ${{ needs.triage.outputs.since }}
           EXEC: ${{ steps.review.outputs.execution_file }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
           REFUSALS: |
             ([.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use")
               | {key: .id, value: {name, input}}] | from_entries) as $calls
@@ -1668,8 +1669,32 @@ jobs:
             [ -z "$refusals" ] || printf '%s\n' "$refusals" | sed 's/^/::notice::a refused post was rewritten and landed -- /'
             exit 0
           fi
+          # The action skips any pull request that changes its caller workflow,
+          # and no commit keeping that change can get a review: pass, loudly.
+          if [ -z "$EXEC" ]; then
+            caller=${WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
+            caller=${caller%@*}
+            files=$(gh api "repos/${{ github.repository }}/pulls/$PR/files" --paginate --jq '.[].filename') \
+              || { echo "::error::could not list the pull request's files, so why no review ran is unknown"; exit 1; }
+            if grep -qxF "$caller" <<<"$files"; then
+              echo "::warning::NOT REVIEWED: this pull request changes $caller, so claude-code-action skipped it. Read the diff yourself before merging"
+              # Post the notice on the PR, once, where the merger reads it.
+              marker='<!-- claude-review-not-reviewed -->'
+              existing=$(gh api "repos/${{ github.repository }}/issues/$PR/comments" --paginate --jq '.[] | select(.user.login == "github-actions[bot]") | .body') \
+                || { echo "::error::could not list the pull request's comments, so whether the not-reviewed notice is posted is unknown"; exit 1; }
+              if ! grep -qF "$marker" <<<"$existing"; then
+                gh pr comment "$PR" --repo "${{ github.repository }}" --body "$marker
+          NOT REVIEWED: this pull request changes \`$caller\`, so claude-code-action skipped it. Read the diff yourself before merging." \
+                  || { echo "::error::could not post the not-reviewed notice on the pull request"; exit 1; }
+              fi
+              exit 0
+            fi
+          fi
           if [ -n "$refusals" ]; then
             printf '%s\n' "$refusals" | sed 's/^/::error::/'
+          elif [ -z "$EXEC" ]; then
+            # A step that succeeds with no session is the action skipping itself.
+            echo "::error::claude-code-action ran no review session; see the warning in the review step. This pull request does not change its caller workflow, so the skip is unexplained"
           else
             echo "::error::the review posted no summary, and the session shows no refused gh pr comment call"
           fi
