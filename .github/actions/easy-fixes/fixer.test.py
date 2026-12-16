@@ -371,16 +371,24 @@ class RoundCap(unittest.TestCase):
         self.assertIsNone(fixer.round_cap([self.EASY], ["CLAUDE.md"], 3))
         self.assertIn("governing", fixer.round_cap([self.MECH], ["docs/adr/1.md", "a.py"], 3))
 
-    def test_a_spent_cap_leaves_all_but_easy(self):
-        r = Repo({"a.py": "1\n", "b.py": "1\n"})
+    def test_a_spent_cap_leaves_all_but_easy_and_a_persons_fence(self):
+        r = Repo({"a.py": "1\n", "b.py": "1\n", "c.py": "1\n"})
         Path(r.tmp("threads.json")).write_text(json.dumps([
-            node(1, "a.py", 1, "🤖 [nit] [easy] x"), node(2, "b.py", 1, "🤖 [should] y")]))
+            node(1, "a.py", 1, "🤖 [nit] [easy] x"), node(2, "b.py", 1, "🤖 [should] y"),
+            person(3, "c.py", 1, "use this\n```suggestion\nC\n```\n")]))
         Path(r.tmp("commits.json")).write_text(json.dumps([self.MECH]))
-        Path(r.tmp("files.txt")).write_text("a.py\nb.py\n")
+        Path(r.tmp("files.txt")).write_text("a.py\nb.py\nc.py\n")
+        Path(r.tmp("writers.txt")).write_text("mark-brannan\n")
         res = r.run("plan", "--threads", r.tmp("threads.json"), "--head", HEAD, "--root", r.root,
-                    "--commits", r.tmp("commits.json"), "--files", r.tmp("files.txt"), "--max-rounds", "1")
-        self.assertEqual([(t["status"], t["lane"]) for t in res], [("agent", "easy"), ("left", "mechanical")])
-        self.assertIn("round cap", res[1]["why"])
+                    "--commits", r.tmp("commits.json"), "--files", r.tmp("files.txt"), "--max-rounds", "1",
+                    "--writers", r.tmp("writers.txt"))
+        by = {t["path"]: t for t in res}
+        self.assertEqual((by["a.py"]["status"], by["a.py"]["lane"]), ("agent", "easy"))
+        self.assertEqual((by["b.py"]["status"], by["b.py"]["lane"]), ("left", "mechanical"))
+        self.assertIn("round cap", by["b.py"]["why"])
+        # The script applies a person's fence; no agent runs, so the cap does not hold it.
+        self.assertNotEqual(by["c.py"]["status"], "left")
+        self.assertEqual(Path(r.root, "c.py").read_text(), "C\n")
 
 
 class Gate(unittest.TestCase):

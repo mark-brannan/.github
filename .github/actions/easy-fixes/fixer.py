@@ -505,7 +505,8 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
             t.update(status="not-taken", why=problem)
         elif path in moved:
             t.update(status="not-taken", why="the merge with the base changed this file, so the review's lines may not hold")
-        elif t["lane"] != "easy" and cap_why:
+        elif t["lane"] != "easy" and cap_why and (t.get("ask") or not fences or not scripted):
+            # The cap counts agent rounds, so it holds only what would run one.
             t.update(status="left", why=cap_why)
         elif t.get("ask") or not fences or not scripted:
             t.update(status="agent")
