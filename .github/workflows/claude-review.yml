@@ -250,8 +250,9 @@ name: Claude PR Review
 # `pull_request_review` (and, if it must, `issue_comment`, below) starts only
 # the fixer (the `comment-gate` job decides), on the pull request's live
 # head, for a trusted
-# author: a person the repository names (owner, member, collaborator), or a
-# review bot fixer.py trusts or the caller adds in `fixer-bots`. Anyone else
+# author: a person the repository names (owner, member, collaborator) whose
+# permission here, read from the API, is write or above, or a review bot
+# fixer.py trusts or the caller adds in `fixer-bots`. Anyone else
 # is ignored, with no reply: these repositories are public, the fixer edits
 # on the comment's text, and an unattended merge can land its push. The plan
 # applies the same test to every thread it reads, so a stranger's thread is
@@ -359,7 +360,7 @@ on:
         type: boolean
         default: true
       fixer-bots:
-        description: Review bot logins (comma-separated) whose comments the fixer takes, added to the shared ones fixer.py trusts (claude, the agent App, code scanning, CodeRabbit, Copilot's reviewer). A person is trusted by author association (owner, member, collaborator); every other author is ignored.
+        description: Review bot logins (comma-separated) whose comments the fixer takes, added to the shared ones fixer.py trusts (claude, the agent App, code scanning, CodeRabbit, Copilot's reviewer). A person is trusted by author association (owner, member, collaborator) and write permission here; every other author is ignored.
         required: false
         type: string
         default: ''
@@ -2322,7 +2323,9 @@ jobs:
          github.event.issue.pull_request && github.event.comment.user.login != 'mark-brannan-agent[bot]'))
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    permissions: {}
+    # Read a person's permission here (repository metadata); nothing else.
+    permissions:
+      contents: read
     outputs:
       go: ${{ steps.go.outputs.go }}
     steps:
@@ -2337,7 +2340,14 @@ jobs:
           KIND: ${{ github.event.comment.user.type || github.event.review.user.type }}
           ASSOCIATION: ${{ github.event.comment.author_association || github.event.review.author_association }}
           BOTS: ${{ inputs.fixer-bots }}
-        run: python3 "$SCRIPT" trusted --login "$LOGIN" --kind "$KIND" --association "$ASSOCIATION" --trusted-bots "$BOTS" >> "$GITHUB_OUTPUT"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          perm=""
+          if [ "$KIND" = User ]; then
+            perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$LOGIN/permission" --jq '.role_name' 2>/dev/null) || perm=""
+          fi
+          python3 "$SCRIPT" trusted --login "$LOGIN" --kind "$KIND" --association "$ASSOCIATION" \
+            --permission "$perm" --trusted-bots "$BOTS" >> "$GITHUB_OUTPUT"
 
       - if: steps.who.outputs.trusted == 'true' && github.event_name != 'issue_comment'
         name: Find whether this head's review run is in flight
@@ -2790,13 +2800,21 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --paginate --jq '[.[].commit.message]' \
             | jq -s 'add // []' > "$FIXER_DIR/commits.json"
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename' > "$FIXER_DIR/files.txt"
+          # A person is trusted only with write access, read once per login
+          # per run; an association alone can be a read-only member.
+          jq -r '[.[] | .comments.nodes[0] | select(.author.__typename == "User"
+                   and (.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))) | .author.login] | unique | .[]' \
+            "$FIXER_DIR/threads.json" | while IFS= read -r login; do
+            perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$login/permission" --jq '.role_name' 2>/dev/null) || continue
+            case "$perm" in admin|maintain|write) echo "$login" ;; esac
+          done > "$FIXER_DIR/writers.txt"
           python3 "$SCRIPT" plan \
             --threads "$FIXER_DIR/threads.json" --head "$HEAD_SHA" --root . \
             --head-message "$FIXER_DIR/head-message.txt" --moved "$FIXER_DIR/merge-moved.txt" \
             --pr-body "$FIXER_DIR/pr-body.md" --body-out "$FIXER_DIR/pr-body.new.md" \
             --trusted-bots "$FIXER_BOTS" --max-rounds "$MAX_ROUNDS" \
             --commits "$FIXER_DIR/commits.json" --files "$FIXER_DIR/files.txt" \
-            --out "$FIXER_DIR/plan.json"
+            --writers "$FIXER_DIR/writers.txt" --out "$FIXER_DIR/plan.json"
           # Step outputs are out of the agent's reach: the steps after it check
           # the script and the plan against these before running either.
           {
@@ -2927,15 +2945,18 @@ jobs:
             --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/**),Glob,Grep,${{ steps.plan.outputs.edit-tools-careful }}"
             --disallowedTools "Read(//proc/**),Read(./.git/**)"
 
-      # The lanes' answers as the one list the gate reads; an answer file a
-      # model left unreadable counts as no answers, so its threads are left.
+      # The lanes' answers as the one list the gate reads, each lane's kept
+      # only for the threads in its own task file (no agent answers for
+      # another lane's thread); an unreadable answer file counts as none.
       - if: "!cancelled() && steps.plan.outcome == 'success'"
         name: Gather the lanes' answers
+        env:
+          SCRIPT: ${{ steps.tools.outputs.script }}
+          SCRIPT_SHA: ${{ steps.plan.outputs.script-sha }}
         run: |
-          for lane in easy mechanical careful; do
-            jq -c 'if type == "array" then .[] else empty end' "$FIXER_DIR/agent-$lane.json" 2>/dev/null \
-              || echo "::warning::the $lane agent's answers could not be read; its threads are left"
-          done | jq -s . > "$FIXER_DIR/agent.json"
+          set -euo pipefail
+          printf '%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" | sha256sum -c --quiet
+          python3 "$SCRIPT" answers --dir "$FIXER_DIR" --out "$FIXER_DIR/agent.json"
 
       # Minted only now, after the agent, so nothing the agent's run touched
       # ever held it. Only what the steps below use: contents for the merge

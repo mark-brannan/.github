@@ -72,9 +72,10 @@ class Repo:
     def tmp(self, name):
         return str(Path(self.root, "..", name).resolve())
 
-    def plan(self, nodes, head_message=None, pr_body=None):
+    def plan(self, nodes, head_message=None, pr_body=None, writers=("mark-brannan",)):
         Path(self.tmp("threads.json")).write_text(json.dumps(nodes))
-        extra = []
+        Path(self.tmp("writers.txt")).write_text("".join(f"{w}\n" for w in writers))
+        extra = ["--writers", self.tmp("writers.txt")]
         Path(self.tmp("body-out.md")).unlink(missing_ok=True)
         if pr_body is not None:
             Path(self.tmp("body.md")).write_bytes(pr_body.encode())
@@ -265,6 +266,13 @@ class Lanes(unittest.TestCase):
         self.assertEqual(self.lanes(res), [("T1", "fixed", "mechanical"), ("T2", "agent", "mechanical")])
         self.assertEqual((r.read("a.py"), r.read("b.py")), ("A\n", "1\n"))
 
+    def test_a_person_without_write_access_is_not_trusted(self):
+        r = Repo({".github/workflows/x.yml": "1\n", "a.py": "1\n"})
+        res = r.plan([person(1, ".github/workflows/x.yml", 1, "use this\n```suggestion\nA\n```\n", assoc="MEMBER"),
+                      person(2, "a.py", 1, "fix it", assoc="COLLABORATOR")], writers=())
+        self.assertEqual(res, [])
+        self.assertEqual(r.read(".github/workflows/x.yml"), "1\n")
+
     def test_a_caller_trusts_its_own_review_bot(self):
         r = Repo({"a.py": "1\n"})
         Path(r.tmp("threads.json")).write_text(json.dumps([node(1, "a.py", 1, "fix", login="some-reviewer[bot]")]))
@@ -298,9 +306,17 @@ class Trusted(unittest.TestCase):
         return out.stdout.strip()
 
     def test_a_named_person_or_a_listed_bot_is_trusted_and_no_one_else(self):
-        self.assertEqual(self.trusted("--login", "mark-brannan", "--kind", "User", "--association", "OWNER"), "trusted=true")
-        self.assertEqual(self.trusted("--login", "pal", "--kind", "User", "--association", "COLLABORATOR"), "trusted=true")
-        self.assertEqual(self.trusted("--login", "drive-by", "--kind", "User", "--association", "CONTRIBUTOR"), "trusted=false")
+        owner = ["--login", "mark-brannan", "--kind", "User", "--association", "OWNER"]
+        self.assertEqual(self.trusted(*owner, "--permission", "admin"), "trusted=true")
+        self.assertEqual(self.trusted("--login", "pal", "--kind", "User", "--association", "COLLABORATOR",
+                                      "--permission", "write"), "trusted=true")
+        # An association is not enough: a read-only member or collaborator, or
+        # a permission the API did not give, is not trusted.
+        self.assertEqual(self.trusted("--login", "pal", "--kind", "User", "--association", "MEMBER",
+                                      "--permission", "read"), "trusted=false")
+        self.assertEqual(self.trusted(*owner), "trusted=false")
+        self.assertEqual(self.trusted("--login", "drive-by", "--kind", "User", "--association", "CONTRIBUTOR",
+                                      "--permission", "write"), "trusted=false")
         self.assertEqual(self.trusted("--login", "claude[bot]", "--kind", "Bot", "--association", "NONE"), "trusted=true")
         self.assertEqual(self.trusted("--login", "claude", "--kind", "User", "--association", "NONE"), "trusted=false")
         self.assertEqual(self.trusted("--login", "any-app[bot]", "--kind", "Bot"), "trusted=false")
@@ -782,6 +798,24 @@ class Report(unittest.TestCase):
         self.assertIn("abc1234", res["replies"][0]["body"])
         # Only a fixed thread is resolved; a declined one stays open.
         self.assertEqual([(x["thread_id"], x["resolve"]) for x in res["replies"]], [("T1", True), ("T2", False)])
+
+
+class Answers(unittest.TestCase):
+    def test_a_lane_answers_only_its_own_threads(self):
+        r = Repo({"a.py": "1\n"})
+        d = Path(r.tmp("lanes"))
+        d.mkdir(exist_ok=True)
+        for lane, tasks, got in (
+                ("easy", ["T1"], [{"thread_id": "T1", "done": True}, {"thread_id": "T3", "done": True}]),
+                ("mechanical", ["T2"], "not json"),
+                ("careful", ["T3"], [{"thread_id": "T3", "done": False, "why": "needs the owner"}])):
+            (d / f"tasks-{lane}.json").write_text(json.dumps([{"thread_id": t} for t in tasks]))
+            (d / f"agent-{lane}.json").write_text(got if isinstance(got, str) else json.dumps(got))
+        res = r.run("answers", "--dir", str(d))
+        # The easy lane's answer for the careful lane's T3 is dropped; the
+        # mechanical lane's unreadable file counts as no answers.
+        self.assertEqual(res, [{"thread_id": "T1", "done": True},
+                               {"thread_id": "T3", "done": False, "why": "needs the owner"}])
 
 
 class OwnerAndSigns(unittest.TestCase):

@@ -32,8 +32,8 @@ record like a fix. `left`, `not-taken` and `owner`: a reply says why, and
 the thread stays open.
 
 A trusted source is a person the repository names (author association
-OWNER, MEMBER or COLLABORATOR) or a review bot in TRUSTED_BOTS or the
-caller's list; every other thread is passed over in silence, since anyone
+OWNER, MEMBER or COLLABORATOR) who can write to it (the API's permission,
+read by the workflow), or a review bot in TRUSTED_BOTS or the caller's list; every other thread is passed over in silence, since anyone
 can comment on a public pull request and the fixer edits on the text. Each
 taken thread gets a lane, which picks the model that works it:
 
@@ -90,6 +90,10 @@ BODY_FENCE = re.compile(r"^```body-(old|new)[ \t]*\r?\n(.*?)^```[ \t]*\r?$", re.
 TRUSTED_BOTS = {"claude", "mark-brannan-agent", "github-advanced-security",
                 "coderabbitai", "copilot-pull-request-reviewer"}
 TRUSTED_PEOPLE = {"OWNER", "MEMBER", "COLLABORATOR"}
+# A person is trusted only with write access: in an organisation a member or
+# collaborator may be read-only. The workflow reads each one's permission
+# from the API (`collaborators/<login>/permission`) and passes the writers in.
+WRITE_ROLES = {"admin", "maintain", "write"}
 DECIDE = re.compile(r"\[decide\]", re.I)
 BLOCKER = re.compile(r"^\s*(?:🤖\s*)?\[blocker\]")
 # The governing-document class: claude-review.yml's design_path and the
@@ -200,15 +204,17 @@ def head_line(text, sha):
     return text[:m.start(1)] + sha[:len(m.group(1))] + text[m.end(1):]
 
 
-def source(first, trusted_bots=TRUSTED_BOTS):
+def source(first, trusted_bots=TRUSTED_BOTS, writers=frozenset()):
     """`person`, `bot`, or None for a comment from no trusted source. A login
     alone is not enough: `claude` is also a User account, and anyone can
-    comment on a public PR."""
+    comment on a public PR. A person needs both a trusted association and a
+    place in `writers`, the logins the API says can write here."""
     author = first.get("author") or {}
-    login = (author.get("login") or "").removesuffix("[bot]")
+    login = author.get("login") or ""
     if author.get("__typename") == "Bot":
-        return "bot" if login in trusted_bots else None
-    if author.get("__typename") == "User" and first.get("authorAssociation") in TRUSTED_PEOPLE:
+        return "bot" if login.removesuffix("[bot]") in trusted_bots else None
+    if (author.get("__typename") == "User" and first.get("authorAssociation") in TRUSTED_PEOPLE
+            and login in writers):
         return "person"
     return None
 
@@ -242,7 +248,7 @@ OWNER_WHY = {
 }
 
 
-def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_only=False):
+def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_only=False, writers=frozenset()):
     """This head's unresolved threads from a trusted source, with no reply yet
     (a reply means someone, or an earlier fixer run, has already answered
     it), each with its lane. `people_only` takes a person's threads alone (a
@@ -255,7 +261,7 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_
         if not comments:
             continue
         first = comments[0]
-        who = source(first, trusted_bots)
+        who = source(first, trusted_bots, writers)
         if who is None:
             continue
         body = first.get("body") or ""
@@ -389,11 +395,12 @@ def action_reset(path):
     return any(path == p or path.startswith(p + "/") for p in ACTION_RESETS)
 
 
-def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bots=TRUSTED_BOTS, cap_why=None):
+def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bots=TRUSTED_BOTS, cap_why=None,
+         writers=frozenset()):
     """`moved` is the paths a merge with the base changed in the checkout
     before the plan: the review's line numbers on them may no longer hold.
     `cap_why`, when set, is why the lanes past easy are not run (round_cap)."""
-    threads = review_threads(nodes, head, skipped, trusted_bots, people_only=by_fixer(head_message))
+    threads = review_threads(nodes, head, skipped, trusted_bots, people_only=by_fixer(head_message), writers=writers)
     by_path = {}
     for t in threads:
         fences = suggestions(t["body"])
@@ -569,6 +576,23 @@ def gate(threads, agent, root, moved=()):
                  for p in kept]
     return {"threads": threads, "additions": additions,
             "reverted": [{"path": p, "why": w} for p, w in reverted.items()]}
+
+
+def lane_answers(lane_dir):
+    """The lanes' answer files as the one list the gate reads, each lane's
+    answers kept only for the threads in that lane's task file: no lane's
+    agent answers for a thread routed to another. An unreadable file counts
+    as no answers, so its threads are left."""
+    out = []
+    for lane in LANES:
+        try:
+            ids = {t.get("thread_id") for t in json.loads((Path(lane_dir) / f"tasks-{lane}.json").read_text())}
+            got = json.loads((Path(lane_dir) / f"agent-{lane}.json").read_text())
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(got, list):
+            out += [a for a in got if isinstance(a, dict) and a.get("thread_id") in ids]
+    return out
 
 
 def report(threads, sha, failure, sign, note="", body_failure="", signs=None):
@@ -833,6 +857,7 @@ def main(argv=None):
     p.add_argument("--commits", help="file holding the pull request's commit messages as a JSON array")
     p.add_argument("--files", help="file of the pull request's changed paths, one per line")
     p.add_argument("--max-rounds", type=int, default=3, help="fixer rounds past easy on one pull request")
+    p.add_argument("--writers", help="file of the people's logins (one per line) the API says can write here")
     p.add_argument("--out", required=True)
     g = sub.add_parser("gate")
     g.add_argument("--plan", required=True)
@@ -876,14 +901,19 @@ def main(argv=None):
     w.add_argument("--kind", default="", help="the user's type: User or Bot")
     w.add_argument("--association", default="", help="the comment's author_association")
     w.add_argument("--trusted-bots", default="")
+    w.add_argument("--permission", default="", help="a person's permission here, from the collaborators API")
+    n = sub.add_parser("answers", help="the lanes' answers, each kept only for its own lane's threads")
+    n.add_argument("--dir", required=True, help="the directory holding tasks-<lane>.json and agent-<lane>.json")
+    n.add_argument("--out", required=True)
     h = sub.add_parser("head-line")
     h.add_argument("--pr-body", required=True, help="file holding the pull request's body")
     h.add_argument("--sha", required=True, help="the fixer's last push")
     h.add_argument("--out", required=True, help="where to write the new body; not written when it would not change")
     a = ap.parse_args(argv)
     if a.cmd == "trusted":
+        writers = {a.login} if a.permission in WRITE_ROLES else set()
         who = source({"author": {"login": a.login, "__typename": a.kind}, "authorAssociation": a.association},
-                     trusted_bots(a.trusted_bots))
+                     trusted_bots(a.trusted_bots), writers)
         print(f"trusted={'true' if who else 'false'}")
         return 0
     if a.cmd == "head-line":
@@ -918,7 +948,8 @@ def main(argv=None):
         commits = json.loads(Path(a.commits).read_text()) if a.commits else []
         files = Path(a.files).read_text().splitlines() if a.files else []
         cap_why = round_cap(commits, files, a.max_rounds)
-        res = plan(nodes, a.head, a.root, msg, moved, skipped, bots, cap_why)
+        writers = set(Path(a.writers).read_text().split()) if a.writers else set()
+        res = plan(nodes, a.head, a.root, msg, moved, skipped, bots, cap_why, writers)
         if skipped and os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
                 f.write("".join(f"- skipped thread {u}: {w}\n" for u, w in skipped))
@@ -929,6 +960,8 @@ def main(argv=None):
         new_body = apply_body(res, pr_body)
         if new_body is not None and a.body_out:
             Path(a.body_out).write_text(new_body)
+    elif a.cmd == "answers":
+        res = lane_answers(a.dir)
     elif a.cmd == "gate":
         try:
             agent = json.loads(Path(a.agent).read_text())
