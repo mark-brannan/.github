@@ -33,15 +33,16 @@ permissions:
 jobs:
   review:
     # Comment and review events reach the shared workflow, and its secrets,
-    # only from a person the repository names or a known review bot; the
+    # only on this repository's own pull requests (a fork's gets nothing) and
+    # only from a person the repository names or a review bot it uses; the
     # shared workflow then checks the person's write access before it acts.
     if: >-
       github.event_name == 'pull_request' ||
-      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
-        github.event.comment.author_association || github.event.review.author_association) ||
-      contains(fromJSON('["claude[bot]", "mark-brannan-agent[bot]", "github-advanced-security[bot]",
-        "coderabbitai[bot]", "copilot-pull-request-reviewer[bot]"]'),
-        github.event.comment.user.login || github.event.review.user.login)
+      (github.event.pull_request.head.repo.full_name == github.repository && (
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
+          github.event.comment.author_association || github.event.review.author_association) ||
+        contains(fromJSON('["claude[bot]", "mark-brannan-agent[bot]", "github-advanced-security[bot]"]'),
+          github.event.comment.user.login || github.event.review.user.login)))
     uses: mark-brannan/.github/.github/workflows/claude-review.yml@main
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

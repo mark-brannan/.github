@@ -85,10 +85,10 @@ FENCE = re.compile(r"^```suggestion[ \t]*\r?\n(.*?)^```[ \t]*\r?$", re.S | re.M)
 # now and the text to put in its place. No model writes the body.
 BODY_FENCE = re.compile(r"^```body-(old|new)[ \t]*\r?\n(.*?)^```[ \t]*\r?$", re.S | re.M)
 # Review bots whose threads are taken, by GraphQL login (no `[bot]`): the
-# review, the agent App's sessions, code scanning, and the review Apps a
-# repository may add. A caller adds its own with `--trusted-bots`.
-TRUSTED_BOTS = {"claude", "mark-brannan-agent", "github-advanced-security",
-                "coderabbitai", "copilot-pull-request-reviewer"}
+# ones that post review threads on these repositories today, the review, the
+# agent App's sessions and code scanning. A caller adds its own with
+# `--trusted-bots`.
+TRUSTED_BOTS = {"claude", "mark-brannan-agent", "github-advanced-security"}
 TRUSTED_PEOPLE = {"OWNER", "MEMBER", "COLLABORATOR"}
 # A person is trusted only with write access: in an organisation a member or
 # collaborator may be read-only. The workflow reads each one's permission
@@ -266,6 +266,10 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_
             continue
         body = first.get("body") or ""
         total = (n.get("comments") or {}).get("totalCount", len(comments))
+        # A reply from a trusted source answers the thread; anyone else's is
+        # neither read nor counted, since anyone may reply on a public PR.
+        repliers = sorted({(c.get("author") or {}).get("login") or "?" for c in comments[1:]
+                           if source(c, trusted_bots, writers)})
         why = None
         if people_only and who != "person":
             why = "the head is the fixer's own commit, and a bot's finding on it is not fixed again"
@@ -273,9 +277,10 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_
             why = "resolved"
         elif (first.get("originalCommit") or {}).get("oid") != head:
             why = "not this head"
-        elif total != 1:
-            repliers = sorted({(c.get("author") or {}).get("login") or "?" for c in comments[1:]})
-            why = "replied by " + (", ".join(repliers) or "someone")
+        elif repliers:
+            why = "replied by " + ", ".join(repliers)
+        elif total > len(comments):
+            why = "more replies than the fixer reads"
         if why:
             if skipped is not None:
                 skipped.append((first.get("url", ""), why))

@@ -360,7 +360,7 @@ on:
         type: boolean
         default: true
       fixer-bots:
-        description: Review bot logins (comma-separated) whose comments the fixer takes, added to the shared ones fixer.py trusts (claude, the agent App, code scanning, CodeRabbit, Copilot's reviewer). A person is trusted by author association (owner, member, collaborator) and write permission here; every other author is ignored.
+        description: Review bot logins (comma-separated) whose comments the fixer takes, added to the shared ones fixer.py trusts (claude, the agent App, code scanning). A person is trusted by author association (owner, member, collaborator) and write permission here; every other author is ignored.
         required: false
         type: string
         default: ''
@@ -2312,9 +2312,12 @@ jobs:
   # it runs is that run's fixer's, and taken here, a fix committed after the
   # first thread would leave the rest on an old head. An `issue_comment` run
   # cannot read the pull request's cache, so a top-level comment goes as it is.
+  # A fork's pull request goes no further: the `if` reads the event, and an
+  # `issue_comment` run's fork test is the fixer's `target` step, through the API.
   comment-gate:
     if: >-
-      inputs.pr-number == '' && (
+      inputs.pr-number == '' && (github.event_name == 'issue_comment' ||
+        github.event.pull_request.head.repo.full_name == github.repository) && (
         (github.event_name == 'pull_request_review_comment' && github.event.action == 'created' &&
          !github.event.comment.in_reply_to_id) ||
         (github.event_name == 'pull_request_review' && github.event.action == 'submitted' &&
@@ -2789,7 +2792,7 @@ jobs:
                 pullRequest(number: $pr) {
                   reviewThreads(last: 100) {
                     nodes { id isResolved path diffSide originalLine originalStartLine
-                      comments(first: 1) { totalCount
+                      comments(first: 50) { totalCount
                         nodes { databaseId url body authorAssociation author { login __typename } originalCommit { oid } } } } } } } }' \
             --jq '.data.repository.pullRequest.reviewThreads.nodes' > "$FIXER_DIR/threads.json"
           git log -1 --format=%B "$HEAD_SHA" > "$FIXER_DIR/head-message.txt"
@@ -2802,7 +2805,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename' > "$FIXER_DIR/files.txt"
           # A person is trusted only with write access, read once per login
           # per run; an association alone can be a read-only member.
-          jq -r '[.[] | .comments.nodes[0] | select(.author.__typename == "User"
+          jq -r '[.[] | .comments.nodes[] | select(.author.__typename == "User"
                    and (.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))) | .author.login] | unique | .[]' \
             "$FIXER_DIR/threads.json" | while IFS= read -r login; do
             perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$login/permission" --jq '.role_name' 2>/dev/null) || continue
