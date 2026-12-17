@@ -363,12 +363,9 @@ class RoundCap(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("fixer", SCRIPT)
         fixer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(fixer)
-        self.assertIsNone(fixer.round_cap([self.MECH, self.EASY, "a human commit"], ["a.py"], 2))
-        self.assertIn("1 of 1", fixer.round_cap([self.MECH], ["a.py"], 1))
-        self.assertIn("2 of 2", fixer.round_cap([self.MECH, self.MECH], ["a.py"], 2))
-        # A governing document waits on the owner's yes: one round.
-        self.assertIsNone(fixer.round_cap([self.EASY], ["CLAUDE.md"], 3))
-        self.assertIn("governing", fixer.round_cap([self.MECH], ["docs/adr/1.md", "a.py"], 3))
+        self.assertIsNone(fixer.round_cap([self.MECH, self.EASY, "a human commit"], 2))
+        self.assertIn("1 of 1", fixer.round_cap([self.MECH], 1))
+        self.assertIn("2 of 2", fixer.round_cap([self.MECH, self.MECH], 2))
 
     def test_a_spent_cap_leaves_all_but_easy_and_a_persons_fence(self):
         r = Repo({"a.py": "1\n", "b.py": "1\n", "c.py": "1\n"})

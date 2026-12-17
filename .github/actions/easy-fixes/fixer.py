@@ -63,9 +63,7 @@ top-level comment has no thread to reply in or resolve.
 All of a file's agent threads go to the highest lane among them, so no two
 agents edit one file; with an ask, which may edit every file, all the agent
 threads go to one lane. The mechanical and careful lanes stop at a round cap
-counted from the fixer's own commits on the pull request: one round on a
-pull request that touches a governing document, which waits on the owner's
-yes anyway.
+counted from the fixer's own commits on the pull request.
 
 When the branch conflicts with its base, the job merges the base in first and
 these decide whether a small model may resolve what git left:
@@ -447,10 +445,10 @@ def by_fixer(message):
     return any(ln.strip().startswith(TRAILER) for ln in (message or "").splitlines())
 
 
-def round_cap(commits, files, max_rounds):
+def round_cap(commits, max_rounds):
     """Why the mechanical and careful lanes sit this run out, or None.
-    `commits` is the pull request's commit messages, `files` its changed
-    paths; a round is a fixer commit whose lanes go past easy."""
+    `commits` is the pull request's commit messages; a round is a fixer
+    commit whose lanes go past easy."""
     rounds = 0
     for msg in commits:
         for ln in (msg or "").splitlines():
@@ -458,12 +456,9 @@ def round_cap(commits, files, max_rounds):
                 if set(ln.split(":", 1)[1].replace(",", " ").split()) - {"easy"}:
                     rounds += 1
                 break
-    cap = 1 if any(governing(f) for f in files) else max_rounds
-    if rounds < cap:
+    if rounds < max_rounds:
         return None
-    why = "it touches a governing document, which waits on the owner's yes" if cap == 1 and max_rounds != 1 else ""
-    return (f"the fixer's round cap for this pull request is spent ({rounds} of {cap}"
-            + (f"; {why}" if why else "") + ")")
+    return f"the fixer's round cap for this pull request is spent ({rounds} of {max_rounds})"
 
 
 def action_reset(path):
@@ -1107,7 +1102,7 @@ def main(argv=None):
         commits = json.loads(Path(a.commits).read_text()) if a.commits else []
         messages = [c if isinstance(c, str) else (c or {}).get("message", "") for c in commits]
         files = Path(a.files).read_text().splitlines() if a.files else []
-        cap_why = round_cap(messages, files, a.max_rounds)
+        cap_why = round_cap(messages, a.max_rounds)
         writers = set(Path(a.writers).read_text().split()) if a.writers else set()
         asks = pr_asks(json.loads(Path(a.asks).read_text()), since_of(commits), writers, skipped) if a.asks else []
         res = plan(nodes, a.head, a.root, msg, moved, skipped, bots, cap_why, writers, asks, files)

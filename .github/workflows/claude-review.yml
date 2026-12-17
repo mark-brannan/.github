@@ -386,7 +386,7 @@ on:
         type: string
         default: ''
       fixer-max-rounds:
-        description: Fixer rounds past [easy] (the Sonnet and Opus lanes) on one pull request, counted by the fixer's own commits; a pull request touching a governing document gets one whatever this says
+        description: Fixer rounds past [easy] (the Sonnet and Opus lanes) on one pull request, counted by the fixer's own commits
         required: false
         type: number
         default: 3
@@ -2462,8 +2462,8 @@ jobs:
   # ```body-old / ```body-new pair replaces that exact text in the pull
   # request's body by script, the rest go to their lane's model, each allowed
   # to edit only the files its threads name, one lane to a file. The lanes
-  # past [easy] stop at `fixer-max-rounds` fixer commits on the pull request,
-  # or one on a pull request that touches a governing document. No path
+  # past [easy] stop at `fixer-max-rounds` fixer commits on the pull
+  # request. No path
   # is off limits by its name: a hook, a workflow or a config is fixed like
   # any other (a workflow needs the agent App to hold `workflows`). The commit is made
   # through the API with the agent App's token, so GitHub signs it; nothing is
