@@ -243,22 +243,21 @@ class Lanes(unittest.TestCase):
 
     def test_each_finding_goes_to_its_lane(self):
         r = Repo({"a.py": "1\n", "b.py": "1\n", "README.md": "1\n", "rules/x.md": "1\n",
-                  "docs/decisions.md": "1\n", "c.py": "1\n", "d.py": "1\n"})
+                  "docs/decisions.md": "1\n", "c.py": "1\n", "d.py": "1\n", "rules/y.md": "1\n"})
         res = r.plan([
             node(1, "a.py", 1, "🤖 [nit] [easy] rename it"),           # easy
             node(2, "b.py", 1, "🤖 [should] handle None"),             # mechanical
             node(3, "README.md", 1, "🤖 [should] say why"),            # prose: careful
-            node(4, "rules/x.md", 1, "🤖 [should] reword the rule"),   # a bot on a governing doc: owner
+            node(4, "rules/x.md", 1, "🤖 [should] reword the rule"),   # a bot on a governing doc: careful
             person(5, "docs/decisions.md", 1, "reword this line"),     # a person on one: careful
             node(6, "c.py", 1, "🤖 [blocker] this loses data"),        # careful
             node(7, "d.py", 1, "🤖 [should] [decide] which default?"), # owner
-            node(8, "rules/x.md", 1, "🤖 [nit] [easy] typo: teh"),      # a plain error on a governing doc: easy
+            node(8, "rules/y.md", 1, "🤖 [nit] [easy] typo: teh"),      # a plain error on a governing doc: easy
         ])
         self.assertEqual(self.lanes(res), [
             ("T1", "agent", "easy"), ("T2", "agent", "mechanical"), ("T3", "agent", "careful"),
-            ("T4", "owner", "owner"), ("T5", "agent", "careful"), ("T6", "agent", "careful"),
+            ("T4", "agent", "careful"), ("T5", "agent", "careful"), ("T6", "agent", "careful"),
             ("T7", "owner", "owner"), ("T8", "agent", "easy")])
-        self.assertIn("evidence, not a decision", res[3]["why"])
         self.assertIn("decision", res[6]["why"])
 
     def test_a_file_goes_to_its_highest_lane(self):
@@ -981,18 +980,16 @@ class Answers(unittest.TestCase):
 
 
 class OwnerAndSigns(unittest.TestCase):
-    def test_an_owner_thread_stays_open_and_each_agent_lane_signs_its_own(self):
-        r = Repo({"a.py": "1\n", "rules/x.md": "1\n"})
-        r.plan([node(1, "a.py", 1, "🤖 [should] y"), node(2, "rules/x.md", 1, "🤖 [should] reword")])
+    def test_an_owner_thread_stays_open_with_no_reply_and_each_agent_lane_signs_its_own(self):
+        r = Repo({"a.py": "1\n", "d.py": "1\n"})
+        r.plan([node(1, "a.py", 1, "🤖 [should] y"), node(2, "d.py", 1, "🤖 [should] [decide] which default?")])
         r.write("a.py", "2\n")
         r.gate([{"thread_id": "T1", "done": True}])
         res = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "abc1234", "--sign", SIGN,
                     "--signs", json.dumps({"mechanical": "🤖 claude-fixer · sonnet"}))
         self.assertEqual(res["counts"]["owner"], 1)
-        (fixed, owner) = res["replies"]
+        (fixed,) = res["replies"]
         self.assertTrue(fixed["body"].endswith("🤖 claude-fixer · sonnet") and fixed["resolve"])
-        self.assertTrue(owner["body"].startswith("🤖 Left for the owner") and owner["body"].endswith(SIGN))
-        self.assertFalse(owner["resolve"])
 
 
 class Reject(unittest.TestCase):

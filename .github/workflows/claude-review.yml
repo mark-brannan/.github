@@ -2453,9 +2453,9 @@ jobs:
   # head's open, unanswered threads from a trusted source (see the header),
   # and fixer.py routes each to a lane: [easy] (critical-review's "Easy."
   # paragraph) to Haiku; any other finding on code to Sonnet; prose, a
-  # [blocker], or a person's finding on a governing document to Opus, told to
-  # keep what a rule requires as it is; a [decide] finding, or a bot's on a
-  # governing document, to the owner, with a reply and no fix. A person's
+  # [blocker], or any finding on a governing document to Opus, told to keep
+  # what a rule requires as it is; a [decide] finding to the owner, with no
+  # reply and no fix. A person's
   # top-level comment is an ask on the whole pull request (see the header),
   # routed the same way and answered in a comment. An [easy] or a
   # person's ```suggestion fence is applied by script, a
@@ -3043,7 +3043,7 @@ jobs:
             only where what the rule requires, how compliance is judged and
             what counts as done stay exactly as they are; a fix that would
             change any of those, or that reads as undoing what the document
-            says the owner decided, is left, with why, for the owner.
+            says the owner decided, is left, with why, for the author.
 
             ${{ env.FIXER_BRIEF }}
           claude_args: |

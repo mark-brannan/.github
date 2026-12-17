@@ -30,8 +30,9 @@ thread is resolved. `rejected`: the agent is sure the finding is moot or
 invalid, gives its reason, made no edit to the file, and saw the file as the
 head has it (no suggestion applied to it in this run); the reply says
 rejected and why, and the thread is resolved, so the rejection is on the
-record like a fix. `left`, `not-taken` and `owner`: a reply says why, and
-the thread stays open.
+record like a fix. `left` and `not-taken`: a reply says why, and the
+thread stays open. `owner`: no reply, and the thread stays open for the
+author, who brings it to the owner only if it is the owner's to decide.
 
 A trusted source is a person the repository names (author association
 OWNER, MEMBER or COLLABORATOR) who can write to it (the API's permission,
@@ -41,12 +42,13 @@ taken thread gets a lane, which picks the model that works it:
 
   easy        tagged [easy]: a fence the script applies, or the small model
   mechanical  any other finding on code: the mid model
-  careful     prose (markdown and text), a [blocker], or a person's finding on
-              a governing document: the large model, told to keep what a
-              rule requires as it is
-  owner       a [decide] finding, or a bot's finding on a governing document
-              that is not [easy]: no fix, a reply handing it to the owner (a
-              bot's word on a governing document is evidence, not a decision)
+  careful     prose (markdown and text), a [blocker], or any finding on a
+              governing document: the large model, told to keep what a rule
+              requires as it is and to leave, with why, a fix that would not
+              (reviewer, author and fixer settle a governing document's
+              wording between them; only a change to what it requires is the
+              owner's)
+  owner       a [decide] finding: no fix and no reply
 
 A top-level comment or a review body on the pull request from a person
 with write access is an ask on the whole pull request: posted since the head's last commit that
@@ -248,24 +250,19 @@ def governing(path):
     return bool(path) and any(fnmatch.fnmatchcase(path, g) for g in GOVERNING)
 
 
-def lane(body, path, who):
+def lane(body, path):
     """The lane a finding goes to (see the module's docstring), or `owner`."""
     if EASY.match(body):
         return "easy"
     if DECIDE.search(body):
         return "owner"
     if governing(path):
-        return "careful" if who == "person" else "owner"
+        return "careful"
     if (path or "").lower().endswith(PROSE) or BLOCKER.match(body):
         return "careful"
     return "mechanical"
 
 
-OWNER_WHY = {
-    "decide": "it asks for a decision, which is the owner's",
-    "governing": "a bot's finding on a governing document is evidence, not a decision; the owner or the "
-                 "authoring session takes it",
-}
 
 
 def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_only=False, writers=frozenset()):
@@ -317,7 +314,7 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_
             "side": n.get("diffSide") or "RIGHT",
             "body": body,
             "source": who,
-            "lane": lane(body, n.get("path"), who),
+            "lane": lane(body, n.get("path")),
         })
     return out
 
@@ -367,7 +364,7 @@ def pr_asks(comments, since, writers, skipped=None):
             "path": None, "start": None, "end": None, "side": "RIGHT",
             "body": body,
             "source": "person",
-            "lane": lane(body, None, "person"),
+            "lane": lane(body, None),
             "ask": True,
         })
     return out
@@ -496,7 +493,7 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
         # fence is a proposal its lane's agent weighs.
         scripted = t["lane"] == "easy" or t["source"] == "person"
         if t["lane"] == "owner":
-            t.update(status="owner", why=OWNER_WHY["decide" if DECIDE.search(t["body"]) else "governing"])
+            t.update(status="owner", why="it asks for a decision, which is the owner's")
         elif isinstance(edit, str):
             t.update(status="not-taken", why=edit)
         elif edit:
@@ -744,7 +741,8 @@ def lane_answers(lane_dir):
 def report(threads, sha, failure, sign, note="", body_failure="", signs=None):
     """One reply per thread and the roll-up. A fix without a commit is `left`;
     so is a body edit that was not saved. A fixed or rejected thread is marked
-    to be resolved; every other one stays open for the author, or the owner.
+    to be resolved; every other one stays open for the author. An owner
+    thread gets no reply.
     `signs` maps a lane to the signature of the model that worked it; a
     thread no agent worked is signed `sign`."""
     signs = signs or {}
@@ -770,7 +768,9 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None):
         elif t["status"] == "not-taken":
             text = f"🤖 Not taken by the fixer: {t['why']}."
         elif t["status"] == "owner":
-            text = f"🤖 Left for the owner: {t['why']}. The fixer made no change."
+            # A [decide] finding already says whose it is; a reply would only
+            # put one more comment in front of the owner.
+            continue
         else:
             text = f"🤖 Left for the author: {t.get('why') or 'not attempted'}."
         if note:
