@@ -31,8 +31,8 @@ invalid, gives its reason, made no edit to the file, and saw the file as the
 head has it (no suggestion applied to it in this run); the reply says
 rejected and why, and the thread is resolved, so the rejection is on the
 record like a fix. `left` and `not-taken`: a reply says why, and the
-thread stays open. `owner`: no reply, and the thread stays open for the
-author, who brings it to the owner only if it is the owner's to decide.
+thread stays open. `owner`: no reply, and the thread stays open; its
+[decide] tag already says whose it is.
 
 A trusted source is a person the repository names (author association
 OWNER, MEMBER or COLLABORATOR) who can write to it (the API's permission,
