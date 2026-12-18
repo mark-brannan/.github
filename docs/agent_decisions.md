@@ -215,3 +215,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261218t010302z
 - fallback reviewer is the agent App (mark-brannan-agent[bot]), not github-actions[bot], so the summary counter can tell a review from the checks jobs' comments Undo: swap the token for github.token and add a body marker to the summary counter ([#162](https://github.com/mark-brannan/.github/pull/162))
+
+### 20261218t010309z
+- the agent-token mint is continue-on-error, falling back to the existing NOT REVIEWED pass Undo: drop continue-on-error on the mint step ([#162](https://github.com/mark-brannan/.github/pull/162))
