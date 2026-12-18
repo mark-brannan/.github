@@ -1379,7 +1379,7 @@ jobs:
             --jq '[.data.repository.pullRequest.reviewThreads.nodes[]
               | {path, line, resolved: .isResolved,
                  comments: [.comments.nodes[]
-                   | select((.author.login == "claude" and .author.__typename == "Bot")
+                   | select(((.author.login | IN("claude", "mark-brannan-agent")) and .author.__typename == "Bot")
                        or (.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")))
                    | {by: .author.login, body: .body[:600]}]}
               | select(.comments | length > 0)]
@@ -1482,6 +1482,43 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
 
+      # The Claude App's token comes from Anthropic's token exchange, which
+      # refuses a run whose caller workflow differs from the default branch's,
+      # so a pull request that changes its caller would get no review. On such
+      # a pull request the review runs on the agent App's token instead and
+      # posts as mark-brannan-agent[bot]. That token reaches nothing the
+      # pull request could not already: on a pull_request event the caller
+      # runs from the head, with the secrets it passes, and a fork's is
+      # refused before this job. A mint that fails leaves the token empty, so
+      # the action skips as before and the summary step passes it, loudly.
+      - name: Detect a change to the caller workflow
+        id: caller
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          caller=${WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
+          caller=${caller%@*}
+          if files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename') \
+            && grep -qxF "$caller" <<<"$files"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "this pull request changes $caller; the review runs on the agent App's token"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.caller.outputs.changed == 'true'
+        id: ownkey
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.AGENT_BOT_APP_ID }}
+          private-key: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+          permission-issues: write
+
       # Pinned off v1.0.218's Claude Code 2.1.265 install: on a cold Actions
       # cache the native installer's launcher step fails silently -- exits 0,
       # prints "successfully installed", but its own setup notes say
@@ -1504,6 +1541,9 @@ jobs:
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Empty except on a pull request that changes its caller (above);
+          # empty, the action takes the Claude App's token from Anthropic.
+          github_token: ${{ steps.ownkey.outputs.token }}
           # No track_progress: it forces tag mode, whose tracking comment
           # takes the agent's last message and whose comment tool posts
           # outside the guards, a second publish path (mark-brannan/.github#96).
@@ -1642,6 +1682,8 @@ jobs:
           SINCE: ${{ needs.triage.outputs.since }}
           EXEC: ${{ steps.review.outputs.execution_file }}
           WORKFLOW_REF: ${{ github.workflow_ref }}
+          # Whose summary to count: the agent App's when the review ran on its token.
+          REVIEWER: ${{ steps.ownkey.outputs.token != '' && 'mark-brannan-agent[bot]' || 'claude[bot]' }}
           REFUSALS: |
             ([.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use")
               | {key: .id, value: {name, input}}] | from_entries) as $calls
@@ -1658,7 +1700,7 @@ jobs:
                 | "gh pr comment refused: it needed a permission nobody can grant in CI" )
         run: |
           n=$(gh api "repos/${{ github.repository }}/issues/$PR/comments" --paginate \
-                --jq "[.[] | select(.user.login == \"claude[bot]\" and .created_at >= \"$SINCE\")] | length") \
+                --jq "[.[] | select(.user.login == \"$REVIEWER\" and .created_at >= \"$SINCE\")] | length") \
             || { echo "::error::could not list the pull request's comments, so whether the summary landed is unknown"; exit 1; }
           refusals=""
           if [ -n "$EXEC" ] && [ -f "$EXEC" ]; then
