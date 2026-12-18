@@ -212,3 +212,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261216t221521z
 - A review skipped because the PR changes its caller workflow passes with a NOT REVIEWED warning instead of failing. Undo: revert the commit on claude-review.yml ([#159](https://github.com/mark-brannan/.github/pull/159))
+
+### 20261218t010302z
+- fallback reviewer is the agent App (mark-brannan-agent[bot]), not github-actions[bot], so the summary counter can tell a review from the checks jobs' comments Undo: swap the token for github.token and add a body marker to the summary counter ([#162](https://github.com/mark-brannan/.github/pull/162))
