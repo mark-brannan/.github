@@ -218,3 +218,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261218t010309z
 - the agent-token mint is continue-on-error, falling back to the existing NOT REVIEWED pass Undo: drop continue-on-error on the mint step ([#162](https://github.com/mark-brannan/.github/pull/162))
+
+### 20261220t030208z
+- A refused suggestion goes to the author; it is not handed to an agent to repair The parse check is a step in easy-fixes-tests, not a job of its own Undo: revert the PR ([#165](https://github.com/mark-brannan/.github/pull/165))
