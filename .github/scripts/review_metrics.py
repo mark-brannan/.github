@@ -401,7 +401,8 @@ def by_run(rows):
     pass: triage, checks, review, fixer; each job is a row of its own in what
     is read). The model, effort, turns and wall time are the review job's, never
     triage's; the cost is every job's, with the review's own beside it. The run
-    spent tokens when its review job did, or, with no review job, when any did.
+    spent tokens when any job did, so no job's spend drops out; the model stays blank
+    when the review job itself spent nothing.
     A row already one run's (no `job` split to undo, or read back from --raw)
     comes through as it is."""
     if len(rows) == 1 and "review_cost" in rows[0]:
@@ -415,7 +416,7 @@ def by_run(rows):
             "conclusion": head.get("conclusion", "") if rev else (odd or head.get("conclusion", "")),
             "started": min((r.get("started", "") for r in rows if r.get("started", "")), default=""),
             "ended": max((r.get("ended", "") for r in rows if r.get("ended", "")), default=""),
-            "ran": rev[0].get("ran") if rev else bool(paid),
+            "ran": bool(paid),
             "model": head.get("model", "") if head.get("ran") else "", "effort": head.get("effort", ""),
             "tier": first("tier"), "why": first("why"), "paths": first("paths"),
             "cost": sum(r.get("cost") or 0 for r in rows) if paid else None,
@@ -429,6 +430,20 @@ def runs_from(rows):
     for r in rows:
         grouped.setdefault((r["repo"], r["run"]), []).append(r)
     return [by_run(v) for v in grouped.values()]
+
+
+def recharge(runs, raw):
+    """Each thread charged again, now the runs are folded: a raw file from
+    before the fold charged it to whichever job started last (checks, say, a
+    moment after the review), and so to that job's model."""
+    by_pr = defaultdict(list)
+    for r in runs:
+        by_pr[(r["repo"], r["pr"])].append(r)
+    for t in raw:
+        r = charge(by_pr.get((t["repo"], t["pr"]), []), t) or {}
+        t.update(run=r.get("run", ""), model=r.get("model", ""), tier=r.get("tier", "") or "pre-triage",
+                 paths=r.get("paths", "") or "pre-triage")
+    return raw
 
 
 def collect(repo, runs, index=None):
@@ -732,7 +747,7 @@ def main():
             lines = [json.loads(ln) for ln in f if ln.strip()]
         since = next((ln["since"] for ln in lines if ln["kind"] == "meta"), "?")
         runs = runs_from([ln for ln in lines if ln["kind"] == "run"])
-        raw = [ln for ln in lines if ln["kind"] == "thread"]
+        raw = recharge(runs, [ln for ln in lines if ln["kind"] == "thread"])
     else:
         global PACE
         if a.pace:
