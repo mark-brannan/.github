@@ -516,8 +516,6 @@ def markdown(runs, ths, since):
            "for the first only, so these figures are a floor.",
            "%d bot threads: %s." % (len(ths), ", ".join("%d %s" % (n[k], k) for k in
                                     ("fixed", "declined", "ignored", "judgment", "open", "other") if n[k])),
-           "Spend is the first result in each job's log; a job that ran several invocations (checks, the fixer) "
-           "counts only its first, so these figures are a floor.",
            "Per fixed thread: %s." % (money(spend / n["fixed"]) if n["fixed"] else "no fixed threads"),
            "Reactions on the bot's first comments: %d 👍, %d 👎." % (
                sum(t["up"] for t in ths), sum(t["down"] for t in ths))]
