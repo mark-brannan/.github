@@ -511,6 +511,8 @@ def markdown(runs, ths, since):
            "(the review job alone, %s)." % (
                len(runs), len(ran), len(prs), money(spend), money(spend / len(ran)) if ran else "-",
                money(sum(r.get("review_cost") or 0 for r in ran) / len(ran)) if ran else "-"),
+           "Spend is the first result of each job's log; a job that ran several invocations is counted "
+           "for the first only, so these figures are a floor.",
            "%d bot threads: %s." % (len(ths), ", ".join("%d %s" % (n[k], k) for k in
                                     ("fixed", "declined", "ignored", "judgment", "open", "other") if n[k])),
            "Per fixed thread: %s." % (money(spend / n["fixed"]) if n["fixed"] else "no fixed threads"),
