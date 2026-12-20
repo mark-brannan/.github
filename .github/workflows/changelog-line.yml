@@ -2,7 +2,7 @@ name: changelog-line
 
 # A release is approved by reading its notes, and a commit title is written for
 # whoever maintains the code, not for whoever runs it. So a pull request that
-# release-please will list -- `feat`, `fix` or `perf` -- says what changes for
+# release-please will list -- `feat`, `fix`, `perf`, `revert`, or any type marked `!` -- says what changes for
 # a user, in one line under "## Changelog line" in its body. A change no user
 # can notice says `none`.
 #
@@ -48,7 +48,7 @@ jobs:
             })
           )
           if (user.login === 'dependabot[bot]') done('opened by Dependabot: not checked')
-          if (!/^(feat|fix|perf)(\([^)]+\))?!?: /.test(title))
+          if (!/^((feat|fix|perf|revert)(\([^)]+\))?!?|[a-z]+(\([^)]+\))?!): /.test(title))
             done(`ok: "${title}" is not a type the release notes list`)
 
           // The section, without the template's comments and version checkboxes.
