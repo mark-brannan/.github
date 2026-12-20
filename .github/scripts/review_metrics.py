@@ -4,7 +4,7 @@
 #
 # Spend: every run of each repo's review workflow in the window, one row a run
 # (its jobs, triage and checks and review, are read one by one and folded: the
-# model, effort and turns are the review job's, the cost every job's), read from its
+# model, effort and turns are the review job's, the cost the sum of theirs), read from its
 # job log, where claude-code-action prints the session's init message (the
 # model) and its result message (total_cost_usd, turns, wall time), and where
 # the triage step (#69) leaves its "review triage: <tier>" notice and its
@@ -400,7 +400,8 @@ def by_run(rows):
     """One row for a run, from its job rows (a run is the workflow's whole
     pass: triage, checks, review, fixer; each job is a row of its own in what
     is read). The model, effort, turns and wall time are the review job's, never
-    triage's; the cost is every job's, with the review's own beside it. The run
+    triage's; the cost is the sum of what each job's log reports (parse_log reads the first
+    result of each), with the review's own beside it. The run
     spent tokens when any job did, so no job's spend drops out; the model is what
     the review job's init message named, whether or not it got to a result.
     A row already one run's (no `job` split to undo, or read back from --raw)
@@ -413,7 +414,8 @@ def by_run(rows):
     first = lambda k: next((r[k] for r in rows if r.get(k)), "")
     odd = next((r.get("conclusion", "") for r in rows if r.get("conclusion", "") not in ("success", "skipped", "")), "")
     return {"repo": rows[0]["repo"], "pr": rows[0]["pr"], "run": rows[0]["run"], "jobs": len(rows),
-            "conclusion": head.get("conclusion", "") if rev else (odd or head.get("conclusion", "")),
+            "conclusion": head.get("conclusion", "") if rev and head.get("conclusion") != "skipped"
+            else (odd or head.get("conclusion", "")),
             "started": min((r.get("started", "") for r in rows if r.get("started", "")), default=""),
             "ended": max((r.get("ended", "") for r in rows if r.get("ended", "")), default=""),
             "ran": bool(paid),

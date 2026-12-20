@@ -379,6 +379,13 @@ class ByRun(unittest.TestCase):
         self.assertIn("| skip: follow-up: nothing changed since the last reviewed head | 3 |", md)
         self.assertIn("3 review runs, 0 of them spent tokens", md)
 
+    def test_a_failed_triage_is_not_reported_as_the_skipped_review(self):
+        rows = [self.job("triage", False, conclusion="failure", tier="", why=""),
+                self.job("review", False, conclusion="skipped", tier="", why="")]
+        got = rm.runs_from(rows)
+        self.assertEqual(got[0]["conclusion"], "failure")
+        self.assertIn("| failure | 1 |", rm.markdown(got, [], "2026-12-11"))
+
     def test_a_row_read_back_is_not_grouped_again(self):
         once = rm.runs_from([self.job("review", True, "m", 1.0)])
         self.assertEqual(rm.runs_from(once), once)
