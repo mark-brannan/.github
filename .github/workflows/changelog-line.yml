@@ -63,9 +63,7 @@ jobs:
 
           // The section, without the template's comments and version checkboxes.
           const lines = (body ?? '')
-            .split('<!--')
-            .map((part, i) => (i ? part.split('-->').slice(1).join('-->') : part))
-            .join('')
+            .replace(/<!--[\s\S]*?-->/g, '')
             .split(/\r?\n/)
           const start = lines.findIndex((l) => /^## Changelog line\b/.test(l))
           const rest = start < 0 ? [] : lines.slice(start + 1)
