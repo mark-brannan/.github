@@ -401,8 +401,7 @@ def by_run(rows):
     pass: triage, checks, review, fixer; each job is a row of its own in what
     is read). The model, effort, turns and wall time are the review job's, never
     triage's; the cost is every job's, with the review's own beside it. The run
-    spent tokens when any job did, so no job's spend drops out; the model stays blank
-    when the review job itself spent nothing.
+    spent tokens when any job did, so no job's spend drops out.
     A row already one run's (no `job` split to undo, or read back from --raw)
     comes through as it is."""
     if len(rows) == 1 and "review_cost" in rows[0]:
@@ -417,7 +416,7 @@ def by_run(rows):
             "started": min((r.get("started", "") for r in rows if r.get("started", "")), default=""),
             "ended": max((r.get("ended", "") for r in rows if r.get("ended", "")), default=""),
             "ran": bool(paid),
-            "model": head.get("model", "") if head.get("ran") else "", "effort": head.get("effort", ""),
+            "model": head.get("model", ""), "effort": head.get("effort", ""),
             "tier": first("tier"), "why": first("why"), "paths": first("paths"),
             "cost": sum(r.get("cost") or 0 for r in rows) if paid else None,
             "review_cost": head.get("cost") if head.get("ran") else None,
