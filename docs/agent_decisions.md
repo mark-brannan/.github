@@ -221,3 +221,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261220t030208z
 - A refused suggestion goes to the author; it is not handed to an agent to repair The parse check is a step in easy-fixes-tests, not a job of its own Undo: revert the PR ([#165](https://github.com/mark-brannan/.github/pull/165))
+
+### 20261220t045730z
+- A conflicted golden takes the base's picture, not the branch's The conflict model is Sonnet at medium, not Haiku at low One sweep hands over at most 5 pull requests, up from 2 A conflict the fixer could not resolve is not retried on the same commit The Has Conflict labeller stays in .github for now; the sweep no longer reads it Undo: revert the PR ([#169](https://github.com/mark-brannan/.github/pull/169))
