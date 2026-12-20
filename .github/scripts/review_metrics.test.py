@@ -384,10 +384,10 @@ class ByRun(unittest.TestCase):
         self.assertEqual(rm.runs_from(once), once)
 
     def test_spend_of_a_run_whose_review_job_spent_nothing_still_counts(self):
-        rows = [self.job("triage", True, "claude-sonnet-5-5", 0.20), self.job("review", False, conclusion="failure"),
+        rows = [self.job("triage", True, "claude-sonnet-5-5", 0.20), self.job("review", False, "claude-fable-5-1", conclusion="failure"),
                 self.job("checks", True, "claude-sonnet-5-5", 0.25)]
         got = rm.runs_from(rows)
-        self.assertEqual((got[0]["ran"], got[0]["model"]), (True, ""))
+        self.assertEqual((got[0]["ran"], got[0]["model"], got[0]["review_cost"]), (True, "claude-fable-5-1", None))
         md = rm.markdown(got, [], "2026-12-11")
         self.assertIn("$0.45 API-equivalent", md)
         self.assertNotIn("Runs that spent nothing", md)
