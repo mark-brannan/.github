@@ -672,13 +672,13 @@ def fetch(repos, workflow, since, until, force, keep=None, dry=False):
     print("%s: %d runs, %d already read; about %d API calls of the %d left this hour" % (
         NAME, sum(len(v) for v in listed.values()), len(have), need, left), file=sys.stderr)
     if dry:
-        return [], []
+        return [], [], []
     if PACE:
         PACE.probe = probe
     elif need > left // 2 and not force:
         die("that is more than half the hourly budget every session shares; "
             "narrow --days or --repos, take the long way with --pace, or pass --force")
-    runs, raw = [], []
+    runs, raw, jobs = [], [], []
     for repo in repos:
         print("%s: %s" % (NAME, repo), file=sys.stderr)
         index = pr_index(repo, since) if todo[repo] else {}
@@ -688,6 +688,7 @@ def fetch(repos, workflow, since, until, force, keep=None, dry=False):
                 keep.add("runs.jsonl", {"run": run_id, "rows": rows})
         rs = [by_run(have[r["id"]]) for r in listed[repo] if have.get(r["id"])]
         runs += rs
+        jobs += [row for r in listed[repo] for row in have.get(r["id"], [])]
         by_pr = defaultdict(list)
         for r in rs:
             if r["pr"] is not None:
@@ -706,7 +707,7 @@ def fetch(repos, workflow, since, until, force, keep=None, dry=False):
                 raw.append({**t, "repo": repo, "pr": pr, "pr_state": state, "run": r.get("run", ""),
                             "model": r.get("model", ""), "tier": r.get("tier", "") or "pre-triage",
                             "paths": r.get("paths", "") or "pre-triage"})
-    return runs, raw
+    return runs, raw, jobs
 
 
 RUNS_FIELDS = ["repo", "pr", "run", "jobs", "conclusion", "started", "ended", "ran", "model", "effort", "tier",
@@ -784,7 +785,7 @@ def main():
         if pinned and not os.path.exists(pinned):
             with open(pinned, "w") as f:
                 json.dump(meta, f)
-        runs, raw = fetch(repos, meta["workflow"], lo, hi, a.force, keep, a.dry_run)
+        runs, raw, jobs = fetch(repos, meta["workflow"], lo, hi, a.force, keep, a.dry_run)
         if a.dry_run:
             return
         if a.raw:
@@ -792,7 +793,7 @@ def main():
             with open(a.raw, "w") as f:
                 f.write(json.dumps({"kind": "meta", "since": since, "until": meta["until"], "taken": taken,
                                     "repos": repos}) + "\n")
-                for r in runs:
+                for r in jobs:
                     f.write(json.dumps({"kind": "run", **r}) + "\n")
                 for t in raw:
                     f.write(json.dumps({"kind": "thread", **t}) + "\n")
