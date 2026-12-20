@@ -1,0 +1,19 @@
+name: Probe sweep
+on:
+  push:
+    branches: [probe/base]
+permissions:
+  contents: read
+jobs:
+  sweep:
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      statuses: write
+      id-token: write
+    uses: mark-brannan/.github/.github/workflows/conflict-sweep.yml@probe/tools
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      AGENT_BOT_APP_ID: ${{ secrets.AGENT_BOT_APP_ID }}
+      AGENT_BOT_PRIVATE_KEY: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
