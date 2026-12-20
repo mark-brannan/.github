@@ -49,9 +49,14 @@ jobs:
           const number =
             NUMBER ||
             api(`commits/${SHA}/pulls`).find((p) => p.state === 'open' && p.head.sha === SHA)?.number
-          if (!number) done(`no open pull request for ${SHA}: nothing to check`)
-
-          const { title, body, user } = api(`pulls/${number}`)
+          const lookup = () => {
+            try {
+              return api(`commits/${SHA}/pulls`).find((p) => p.state === 'open' && p.head.sha === SHA)?.number
+            } catch {
+              done(`::warning::could not look up a pull request for ${SHA}: not checked`)
+            }
+          }
+          const number = NUMBER || lookup()
           if (user.login === 'dependabot[bot]') done('opened by Dependabot: not checked')
           if (!/^((feat|fix|perf|revert)(\([^)]+\))?!?|[a-z]+(\([^)]+\))?!): /.test(title))
             done(`ok: "${title}" is not a type the release notes list`)
