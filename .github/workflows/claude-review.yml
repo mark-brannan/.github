@@ -115,7 +115,7 @@ name: Claude PR Review
 #               github.event.comment.author_association || github.event.review.author_association) ||
 #             contains(fromJSON('["claude[bot]", "mark-brannan-agent[bot]", "github-advanced-security[bot]"]'),
 #               github.event.comment.user.login || github.event.review.user.login)))
-#         uses: mark-brannan/.github/.github/workflows/claude-review.yml@main
+#         uses: mark-brannan/.github/.github/workflows/claude-review.yml@probe/tools
 #         secrets:
 #           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 #
@@ -2423,7 +2423,7 @@ jobs:
       go: ${{ steps.go.outputs.go }}
     steps:
       - id: tools
-        uses: mark-brannan/.github/.github/actions/easy-fixes@main
+        uses: mark-brannan/.github/.github/actions/easy-fixes@probe/tools
 
       - name: Read whether the author is a trusted source
         id: who
@@ -2710,7 +2710,7 @@ jobs:
 
       - if: steps.conflict.outputs.go == 'true'
         id: tools
-        uses: mark-brannan/.github/.github/actions/easy-fixes@main
+        uses: mark-brannan/.github/.github/actions/easy-fixes@probe/tools
 
       # The base merged into the checkout, as git would, and fixer.py's rules
       # on what git left: `resolve` (the model may try), `escalate` (the
