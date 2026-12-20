@@ -2790,13 +2790,14 @@ jobs:
       - if: steps.merge.outputs.status == 'resolve' && steps.merge.outputs.files != ''
         id: conflict-agent
         continue-on-error: true
-        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        # The base action: the full one refuses a `push` event, and a push to
+        # main is what starts the conflict sweep.
+        uses: anthropics/claude-code-action/base-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
+          NODE_VERSION: '22'  # its default, 18, would also run the npm step after it
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ github.token }}
-          allowed_bots: mergify[bot],mark-brannan-release-please[bot],claude[bot],mark-brannan-agent[bot],${{ inputs.allowed-bots }}
           prompt: |
             You resolve merge conflicts in this checkout. The base branch was
             merged into this pull request's branch and git left conflict
