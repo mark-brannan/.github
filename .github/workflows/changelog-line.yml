@@ -46,9 +46,6 @@ jobs:
           const api = (path) =>
             JSON.parse(execFileSync('gh', ['api', `repos/${REPO}/${path}`], { encoding: 'utf8' }))
 
-          const number =
-            NUMBER ||
-            api(`commits/${SHA}/pulls`).find((p) => p.state === 'open' && p.head.sha === SHA)?.number
           const lookup = () => {
             try {
               return api(`commits/${SHA}/pulls`).find((p) => p.state === 'open' && p.head.sha === SHA)?.number
@@ -57,6 +54,9 @@ jobs:
             }
           }
           const number = NUMBER || lookup()
+          if (!number) done(`no open pull request for ${SHA}: nothing to check`)
+
+          const { title, body, user } = api(`pulls/${number}`)
           if (user.login === 'dependabot[bot]') done('opened by Dependabot: not checked')
           if (!/^((feat|fix|perf|revert)(\([^)]+\))?!?|[a-z]+(\([^)]+\))?!): /.test(title))
             done(`ok: "${title}" is not a type the release notes list`)
