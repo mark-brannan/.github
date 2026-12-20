@@ -1,0 +1,76 @@
+name: changelog-line
+
+# A release is approved by reading its notes, and a commit title is written for
+# whoever maintains the code, not for whoever runs it. So a pull request that
+# release-please will list -- `feat`, `fix` or `perf` -- says what changes for
+# a user, in one line under "## Changelog line" in its body. A change no user
+# can notice says `none`.
+#
+# The check asks only that the line is there. Whether it is any good is for
+# whoever reads the pull request.
+#
+# Reusable, like pr-title: callers list it in their ci-gate `needs`. Cost: one
+# job of seconds per PR event. It reads the live title and body, so the fix is
+# to edit the pull request and re-run this job. Exempt: a run with no pull
+# request, and Dependabot, which cannot write one. Other bots are not exempt:
+# an agent's pull request needs its line as much as anyone's.
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  line:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - name: A user-facing change says what it changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          node --input-type=module <<'JS'
+          import { execFileSync } from 'node:child_process'
+
+          const { REPO, NUMBER } = process.env
+          const done = (message, code = 0) => {
+            console.log(message)
+            process.exit(code)
+          }
+          if (!NUMBER) done('not a pull request: nothing to check')
+
+          const { title, body, user } = JSON.parse(
+            execFileSync('gh', ['api', `repos/${REPO}/pulls/${NUMBER}`], {
+              encoding: 'utf8'
+            })
+          )
+          if (user.login === 'dependabot[bot]') done('opened by Dependabot: not checked')
+          if (!/^(feat|fix|perf)(\([^)]+\))?!?: /.test(title))
+            done(`ok: "${title}" is not a type the release notes list`)
+
+          // The section, without the template's comments and version checkboxes.
+          const lines = (body ?? '')
+            .split('<!--')
+            .map((part, i) => (i ? part.split('-->').slice(1).join('-->') : part))
+            .join('')
+            .split(/\r?\n/)
+          const start = lines.findIndex((l) => /^## Changelog line\b/.test(l))
+          const rest = start < 0 ? [] : lines.slice(start + 1)
+          const end = rest.findIndex((l) => l.startsWith('## '))
+          const line = (end < 0 ? rest : rest.slice(0, end))
+            .filter((l) => !/^\s*- \[[ x]\]/i.test(l))
+            .join(' ')
+            .trim()
+
+          if (!line)
+            done(
+              '::error::this pull request will be listed in the release notes, and has no note. ' +
+                'Add a "## Changelog line" section to its description saying in one line what changes ' +
+                'for a user, or "none" if no user can notice. Then re-run this job.',
+              1
+            )
+          done(`ok: ${line}`)
+          JS
