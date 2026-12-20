@@ -2576,6 +2576,8 @@ jobs:
       FIXER_MODEL: claude-haiku-5-5
       FIXER_MODEL_MECHANICAL: claude-sonnet-5-5
       FIXER_MODEL_CAREFUL: claude-opus-5-5
+      # Merging two intents is not an easy fix: Haiku left markers behind.
+      FIXER_MODEL_CONFLICT: claude-sonnet-5-5
       # Each lane's agent reads this after the line naming its two files.
       FIXER_BRIEF: |
         You fix review findings in this checkout. The task file is a list
@@ -2753,7 +2755,7 @@ jobs:
             "${G[@]}" merge --abort 2>/dev/null || "${G[@]}" reset -q --hard "$HEAD_SHA"
           else
             echo "conflicts-sha=$(sha256sum "$FIXER_DIR/conflicts.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-            echo "files=$(jq -r '.files | join(" ")' "$FIXER_DIR/conflicts.json")" >> "$GITHUB_OUTPUT"
+            echo "files=$(jq -r '.model | join(" ")' "$FIXER_DIR/conflicts.json")" >> "$GITHUB_OUTPUT"
             echo "(one line per file here)" > "$FIXER_DIR/conflict-answers.txt"
             # The action resets some paths in the index before the model runs
             # (see fixer.py ACTION_RESETS); the merge's index comes back after.
@@ -2761,7 +2763,7 @@ jobs:
             # Read and Edit on exactly the conflicted files (fixer.py refused
             # any path that could forge a grant) and the answers file.
             tools=$(jq -r --arg ans "$FIXER_DIR/conflict-answers.txt" \
-              '[.files[] | "Read(/\(.))", "Edit(/\(.))"] + ["Read(/\($ans))", "Edit(/\($ans))",
+              '[.model[] | "Read(/\(.))", "Edit(/\(.))"] + ["Read(/\($ans))", "Edit(/\($ans))",
                 "Bash(git diff:*)", "Bash(git status:*)", "Bash(git show:*)"] | join(",")' "$FIXER_DIR/conflicts.json")
             echo "tools=$tools" >> "$GITHUB_OUTPUT"
           fi
@@ -2771,7 +2773,7 @@ jobs:
       # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB needs bubblewrap; see the fixer agent's.
       - name: Install bubblewrap for the env scrub
         id: bwrap
-        if: steps.merge.outputs.status == 'resolve'
+        if: steps.merge.outputs.status == 'resolve' && steps.merge.outputs.files != ''
         run: |
           for i in 1 2 3; do
             sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap socat && break
@@ -2785,7 +2787,7 @@ jobs:
       # The same small model, scrub and permission mode as the fixer agent,
       # allowed to read and edit only the conflicted files. A failed run costs
       # nothing past this step: the check after it finds the markers.
-      - if: steps.merge.outputs.status == 'resolve'
+      - if: steps.merge.outputs.status == 'resolve' && steps.merge.outputs.files != ''
         id: conflict-agent
         continue-on-error: true
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
@@ -2813,7 +2815,7 @@ jobs:
             ${{ env.FIXER_DIR }}/conflict-answers.txt with one line per file:
             `<path>: <what you kept from each side, in a few words>`.
           claude_args: |
-            --model ${{ env.FIXER_MODEL }} --effort low
+            --model ${{ env.FIXER_MODEL_CONFLICT }} --effort medium
             --permission-mode default
             --setting-sources user --strict-mcp-config
             --allowedTools "${{ steps.merge.outputs.tools }}"
@@ -2826,7 +2828,7 @@ jobs:
         with:
           execution-file: ${{ steps.conflict-agent.outputs.execution_file }}
           what: claude-fixer
-          model: ${{ env.FIXER_MODEL }}
+          model: ${{ env.FIXER_MODEL_CONFLICT }}
           pr: ${{ env.PR }}
           fields: '{"head_sha":"${{ steps.target.outputs.head-sha || github.event.pull_request.head.sha }}","step":"conflicts"}'
 
@@ -2843,6 +2845,7 @@ jobs:
           SCRIPT_SHA: ${{ steps.merge.outputs.script-sha }}
           CONFLICTS_SHA: ${{ steps.merge.outputs.conflicts-sha }}
           AGENT: ${{ steps.conflict-agent.outcome }}
+          MODEL_FILES: ${{ steps.merge.outputs.files }}
         run: |
           set -uo pipefail
           G=(git -c core.hooksPath=/dev/null -c user.name=claude-fixer
@@ -2853,7 +2856,7 @@ jobs:
             exit 1
           fi
           cp "$FIXER_DIR/index.pre" .git/index
-          if [ "$AGENT" = skipped ]; then
+          if [ "$AGENT" = skipped ] && [ -n "$MODEL_FILES" ]; then
             jq '{ok: false, files: .files, problems: {}, rule: "the conflict agent did not run"}' \
               "$FIXER_DIR/conflicts.json" > "$FIXER_DIR/resolved.json"
             "${G[@]}" merge --abort 2>/dev/null || "${G[@]}" reset -q --hard "$HEAD_SHA"
@@ -3150,6 +3153,7 @@ jobs:
           BRANCH: ${{ steps.target.outputs.head-ref || github.event.pull_request.head.ref }}
           BASE: ${{ steps.conflict.outputs.base }}
           BASE_SHA: ${{ steps.merge.outputs.base-sha }}
+          MODEL_FILES: ${{ steps.merge.outputs.files }}
         run: |
           set -uo pipefail
           fail() { echo "failure=$1" >> "$GITHUB_OUTPUT"; echo "::error::$1: ${2:-}"; exit 0; }
@@ -3165,7 +3169,9 @@ jobs:
             | gh api "repos/$GITHUB_REPOSITORY/git/trees" --input - --jq .sha 2>&1) || fail "could not make the merge's tree" "$tree"
           [ "$tree" = "$(jq -r .tree "$FIXER_DIR/tree.json")" ] || fail "the merge's tree came back different from the one resolved here"
           body=$(jq -r '.notes | to_entries[] | "- \(.key): \(.value)"' "$FIXER_DIR/resolved.json")
-          body=$(printf '%s\n\nClaude-Fixer-Run: %s\nCo-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>' "$body" "$GITHUB_RUN_ID")
+          body=$(printf '%s\n\nClaude-Fixer-Run: %s' "$body" "$GITHUB_RUN_ID")
+          # Goldens and lockfiles alone took no model.
+          [ -z "$MODEL_FILES" ] || body=$(printf '%s\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>' "$body")
           n=$(jq '.files | length' "$FIXER_DIR/resolved.json")
           commit=$(jq -n --arg m "$(printf 'Merge %s into %s, resolving %s conflicted file(s)\n\n%s' "$BASE" "$BRANCH" "$n" "$body")" \
               --arg t "$tree" --arg h "$HEAD_SHA" --arg b "$BASE_SHA" '{message: $m, tree: $t, parents: [$h, $b]}' \
@@ -3479,7 +3485,7 @@ jobs:
             exit 0
           fi
           python3 "$SCRIPT" merge-comment --state "$state" --base "$BASE" --sha "${SHA:-}" --failure "$FAILURE" \
-            --marker "$marker" --sign "🤖 claude-fixer · $FIXER_MODEL · low · run $GITHUB_RUN_ID" --out "$FIXER_DIR/conflict-comment.md"
+            --marker "$marker" --sign "🤖 claude-fixer · $FIXER_MODEL_CONFLICT · medium · run $GITHUB_RUN_ID" --out "$FIXER_DIR/conflict-comment.md"
           { echo "### Claude fixer: the conflict"; echo; cat "$FIXER_DIR/conflict-comment.md"; } >> "$GITHUB_STEP_SUMMARY"
           gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@"$FIXER_DIR/conflict-comment.md" >/dev/null
 

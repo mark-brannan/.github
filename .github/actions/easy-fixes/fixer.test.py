@@ -599,9 +599,9 @@ def conflicted(base, ours, theirs):
     """A repo whose HEAD is `ours` with `theirs` (the base branch) merged in
     and not committed: files map path -> text, None for absent."""
     r = Repo({p: t for p, t in base.items() if t is not None})
-    g(r.root, "branch", "-M", "head")
+    g(r.root, "branch", "-M", "topic")
     g(r.root, "checkout", "-qb", "main")
-    for side, branch in ((theirs, "main"), (ours, "head")):
+    for side, branch in ((theirs, "main"), (ours, "topic")):
         g(r.root, "checkout", "-q", branch)
         for p, t in side.items():
             f = Path(r.root, p)
@@ -637,18 +637,26 @@ class Conflicts(unittest.TestCase):
         self.assertIn("more than 5 conflicted files (6)", res["rule"])
         self.assertEqual(r.run("conflicts", "--root", r.root, "--max-files", "6")["status"], "resolve")
 
+    def test_goldens_and_npm_locks_do_not_count_or_reach_the_model(self):
+        names = [f"shots/goldens/{i}.png" for i in range(9)] + ["package-lock.json"]
+        r = conflicted({n: "0\n" for n in [*names, "a.txt"]}, {n: "1\n" for n in [*names, "a.txt"]},
+                       {n: "2\n" for n in [*names, "a.txt"]})
+        res = r.run("conflicts", "--root", r.root)
+        self.assertEqual((res["status"], res["model"], res["npm"], len(res["golden"])),
+                         ("resolve", ["a.txt"], ["package-lock.json"], 9))
+
     def test_lockfile_generated_binary_and_delete_escalate(self):
-        base = {"package-lock.json": "0\n", "go.sum": "0\n", "vendor/x.go": "0\n",
+        base = {"yarn.lock": "0\n", "go.sum": "0\n", "vendor/x.go": "0\n",
                 "img.bin": b"\0a", "gone.txt": "0\n", "ok.txt": "0\n"}
-        ours = {"package-lock.json": "1\n", "go.sum": "1\n", "vendor/x.go": "1\n",
+        ours = {"yarn.lock": "1\n", "go.sum": "1\n", "vendor/x.go": "1\n",
                 "img.bin": b"\0b", "gone.txt": None, "ok.txt": "1\n"}
-        theirs = {"package-lock.json": "2\n", "go.sum": "2\n", "vendor/x.go": "2\n",
+        theirs = {"yarn.lock": "2\n", "go.sum": "2\n", "vendor/x.go": "2\n",
                   "img.bin": b"\0c", "gone.txt": "2\n", "ok.txt": "2\n"}
         r = conflicted(base, ours, theirs)
         res = r.run("conflicts", "--root", r.root, "--max-files", "9")
         self.assertEqual(res["status"], "escalate")
         p = res["problems"]
-        self.assertIn("lockfile", p["package-lock.json"])
+        self.assertIn("lockfile", p["yarn.lock"])
         self.assertIn("lockfile", p["go.sum"])
         self.assertIn("generated", p["vendor/x.go"])
         self.assertIn("binary", p["img.bin"])
@@ -672,6 +680,62 @@ class Conflicts(unittest.TestCase):
         r = conflicted({"api.ts": "0\n", ".gitattributes": "api.ts linguist-generated\n"},
                        {"api.ts": "1\n"}, {"api.ts": "2\n"})
         self.assertIn("generated", r.run("conflicts", "--root", r.root)["problems"]["api.ts"])
+
+
+def lock(**versions):
+    """A package.json and its lock, for local packages npm needs no network for."""
+    deps = {n: f"file:v/{n}-{v}" for n, v in versions.items()}
+    files = {"package.json": json.dumps({"name": "x", "version": "1.0.0", "dependencies": deps}, indent=2) + "\n"}
+    for n in deps:
+        for v in (1, 2, 3):
+            files[f"v/{n}-{v}/package.json"] = json.dumps({"name": n, "version": f"{v}.0.0"})
+    d = tempfile.mkdtemp()
+    for p, text in files.items():
+        Path(d, p).parent.mkdir(parents=True, exist_ok=True)
+        Path(d, p).write_text(text)
+    subprocess.run(["npm", "install", "--package-lock-only", "--offline"], cwd=d, check=True, capture_output=True)
+    return {**files, "package-lock.json": Path(d, "package-lock.json").read_text()}
+
+
+class Written(unittest.TestCase):
+    def settle(self, r, edit=None):
+        Path(r.tmp("c.json")).write_text(json.dumps(r.run("conflicts", "--root", r.root)))
+        for p, text in (edit or {}).items():
+            r.write(p, text)
+        return r.run("resolved", "--conflicts", r.tmp("c.json"), "--root", r.root)
+
+    def test_a_golden_takes_the_bases_picture(self):
+        r = conflicted({"goldens/a.png": b"\x890"}, {"goldens/a.png": b"\x891"}, {"goldens/a.png": b"\x892"})
+        res = self.settle(r)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(Path(r.root, "goldens/a.png").read_bytes(), b"\x892")
+        self.assertIn("redraw", res["notes"]["goldens/a.png"])
+
+    def test_npm_rebuilds_a_lock_off_the_resolved_manifest(self):
+        ours, theirs = lock(a=2, b=1), lock(a=1, b=3)
+        r = conflicted(lock(a=1, b=1), ours, theirs)
+        both = lock(a=2, b=3)
+        res = self.settle(r, {"package.json": both["package.json"]})
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(json.loads(Path(r.root, "package-lock.json").read_text()), json.loads(both["package-lock.json"]))
+
+    def test_a_package_both_sides_moved_keeps_the_bases_version(self):
+        def pinned(v):
+            return {"package.json": '{"name": "x", "version": "1.0.0", "dependencies": {"a": "^1.0.0"}}\n',
+                    "package-lock.json": json.dumps({
+                        "name": "x", "version": "1.0.0", "lockfileVersion": 3, "requires": True, "packages": {
+                            "": {"name": "x", "version": "1.0.0", "dependencies": {"a": "^1.0.0"}},
+                            "node_modules/a": {"version": v, "resolved": f"https://registry.npmjs.org/a/-/a-{v}.tgz",
+                                               "integrity": "sha512-" + v, "license": "MIT"}}}, indent=2) + "\n"}
+        r = conflicted(pinned("1.0.0"), pinned("1.1.0"), pinned("1.2.0"))
+        res = self.settle(r)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(json.loads(Path(r.root, "package-lock.json").read_text())["packages"]["node_modules/a"]["version"], "1.2.0")
+
+    def test_a_manifest_left_conflicted_stops_the_lock(self):
+        res = self.settle(conflicted(lock(a=1), lock(a=2), lock(a=3)))
+        self.assertFalse(res["ok"])
+        self.assertIn("still conflicted", res["problems"]["package-lock.json"])
 
 
 class Resolved(unittest.TestCase):
