@@ -3151,8 +3151,14 @@ jobs:
               | gh api "repos/$GITHUB_REPOSITORY/git/blobs" --input - --jq .sha 2>&1) || fail "could not upload $p" "$got"
             [ "$got" = "$(git rev-parse "HEAD:$p")" ] || fail "the uploaded $p came back as a different blob"
           done < <(jq -r '.upload[]' "$FIXER_DIR/tree.json")
-          tree=$(jq '{base_tree, tree: .entries}' "$FIXER_DIR/tree.json" \
-            | gh api "repos/$GITHUB_REPOSITORY/git/trees" --input - --jq .sha 2>&1) || fail "could not make the merge's tree" "$tree"
+          # The base may already hold all the branch had: then the merge's tree
+          # is the base's own, and GitHub refuses a tree with no entries.
+          if [ "$(jq '.entries | length' "$FIXER_DIR/tree.json")" = 0 ]; then
+            tree=$(jq -r .base_tree "$FIXER_DIR/tree.json")
+          else
+            tree=$(jq '{base_tree, tree: .entries}' "$FIXER_DIR/tree.json" \
+              | gh api "repos/$GITHUB_REPOSITORY/git/trees" --input - --jq .sha 2>&1) || fail "could not make the merge's tree" "$tree"
+          fi
           [ "$tree" = "$(jq -r .tree "$FIXER_DIR/tree.json")" ] || fail "the merge's tree came back different from the one resolved here"
           body=$(jq -r '.notes | to_entries[] | "- \(.key): \(.value)"' "$FIXER_DIR/resolved.json")
           body=$(printf '%s\n\nClaude-Fixer-Run: %s' "$body" "$GITHUB_RUN_ID")
