@@ -482,6 +482,16 @@ class Fetch(unittest.TestCase):
             rm.fetch(["o/r"], "w.yml", lo, hi, False, keep)
             self.assertEqual(sorted(seen), [1, 2, 3, 4])
 
+    def test_fetch_hands_back_the_job_rows_for_raw_beside_the_folded_runs(self):
+        rm.rows_of = lambda repo, run, index=None: [
+            {"repo": repo, "pr": 7, "run": run["id"], "job": "review / " + n, "ran": False,
+             "started": run["created_at"]} for n in ("triage", "review")]
+        self.runs = self.runs[:3]
+        jobs = []
+        runs, _ = rm.fetch(["o/r"], "w.yml", self.T0, self.T0 + dt.timedelta(days=1), False, None, False, jobs)
+        self.assertEqual((len(runs), len(jobs)), (3, 6))
+        self.assertEqual({j["job"] for j in jobs}, {"review / triage", "review / review"})
+
     def test_over_half_the_budget_refuses_unless_paced(self):
         rm.rows_of = lambda repo, run, index=None: []
         lo, hi = self.T0, self.T0 + dt.timedelta(days=2)
@@ -517,7 +527,7 @@ class Pin(unittest.TestCase):
 
     def run_main(self, *args):
         got, saved = [], (rm.fetch, sys.argv)
-        rm.fetch = lambda repos, workflow, lo, hi, force, keep=None, dry=False: got.append(workflow) or ([], [])
+        rm.fetch = lambda repos, workflow, lo, hi, force, keep=None, dry=False, jobs=None: got.append(workflow) or ([], [])
         sys.argv = ["review_metrics.py", "--repos", "r", *args]
         try:
             rm.main()

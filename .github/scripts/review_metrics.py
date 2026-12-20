@@ -45,7 +45,7 @@
 # --repos defaults to every non-archived repo of --owner whose workflow FILE
 # (default claude-code-review.yml) exists. Markdown goes to stdout; the CSVs
 # hold one row per run (its jobs folded) and one per thread. --raw also keeps everything read,
-# as JSON lines: every run, and every bot thread with each comment in full,
+# as JSON lines: every run, a line to a job so a later change to the fold replays, and every bot thread with each comment in full,
 # its author and reactions. --from rebuilds the report from such a file with
 # no network, classing the threads by the rules as they are now, so a change
 # to the classes re-reads old data instead of fetching it again. --out DIR writes
@@ -660,7 +660,7 @@ def estimate(runs, repos):
     return runs * (1 + JOBS_PER_RUN + EXTRA_PER_RUN) + CALLS_PER_REPO * repos
 
 
-def fetch(repos, workflow, since, until, force, keep=None, dry=False):
+def fetch(repos, workflow, since, until, force, keep=None, dry=False, jobs=None):
     listed = {repo: runs_of(repo, workflow, since, until) for repo in repos}
     have = {k["run"]: k["rows"] for k in keep.load("runs.jsonl")} if keep else {}
     read = {(k["repo"], k["pr"]): k for k in keep.load("threads.jsonl")} if keep else {}
@@ -688,6 +688,8 @@ def fetch(repos, workflow, since, until, force, keep=None, dry=False):
                 keep.add("runs.jsonl", {"run": run_id, "rows": rows})
         rs = [by_run(have[r["id"]]) for r in listed[repo] if have.get(r["id"])]
         runs += rs
+        if jobs is not None:  # what --raw keeps, so a later change to the fold replays
+            jobs += [row for r in listed[repo] for row in have.get(r["id"], [])]
         by_pr = defaultdict(list)
         for r in rs:
             if r["pr"] is not None:
@@ -784,7 +786,8 @@ def main():
         if pinned and not os.path.exists(pinned):
             with open(pinned, "w") as f:
                 json.dump(meta, f)
-        runs, raw = fetch(repos, meta["workflow"], lo, hi, a.force, keep, a.dry_run)
+        jobs = []
+        runs, raw = fetch(repos, meta["workflow"], lo, hi, a.force, keep, a.dry_run, jobs)
         if a.dry_run:
             return
         if a.raw:
@@ -792,7 +795,7 @@ def main():
             with open(a.raw, "w") as f:
                 f.write(json.dumps({"kind": "meta", "since": since, "until": meta["until"], "taken": taken,
                                     "repos": repos}) + "\n")
-                for r in runs:
+                for r in jobs:
                     f.write(json.dumps({"kind": "run", **r}) + "\n")
                 for t in raw:
                     f.write(json.dumps({"kind": "thread", **t}) + "\n")
