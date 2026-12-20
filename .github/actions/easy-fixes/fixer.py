@@ -24,6 +24,9 @@ where the tests reach it.
           roll-up for the job summary
   head-line  after the fixer's own push: the pull request's body with its
           one `Head: <sha>` line naming that push
+  parses  in CI: exits 1 naming each given file that does not parse, or whose
+          embedded scripts do not (parse_problem); plan refuses a suggestion
+          by the same check
 
 A thread ends one of four ways. `fixed`: the change is committed, and the
 thread is resolved. `rejected`: the agent is sure the finding is moot or
@@ -90,6 +93,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -374,9 +378,143 @@ def eol_of(line):
     return "\n" if line.endswith("\n") else ""
 
 
+class Broken(Exception):
+    """Why a text does not parse, in one line."""
+
+
+# A script fed to node or python on stdin. Only a quoted delimiter: the shell
+# rewrites the body of an unquoted one, so its text is not the script's.
+HEREDOC = re.compile(r"""(?:^|[\s;|&(])(?P<cmd>node|python3?)\b(?P<args>[^\n|;&<]*)(?<!<)<<(?P<dash>-?)[ \t]*"""
+                     r"""(?P<q>['"])(?P<end>\w+)(?P=q)[^\n]*\n(?P<body>.*?)^(?P<tabs>\t*)(?P=end)$""", re.S | re.M)
+EXPRESSION = re.compile(r"\$\{\{.*?\}\}", re.S)
+
+
+def run_checker(cmd, text, suffix):
+    """Run a parse-only command on `text` in a temporary file; raise Broken
+    with the line that names the error."""
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "script" + suffix)
+        f.write_text(text, encoding="utf-8")
+        try:
+            got = subprocess.run([*cmd, str(f)], capture_output=True, text=True, errors="replace")
+        except OSError as e:
+            raise Broken(f"{cmd[0]} is not here to check it") from e
+    if got.returncode:
+        lines = [ln.strip() for ln in got.stderr.replace(str(f), "script").splitlines() if ln.strip()]
+        raise Broken(next((ln for ln in lines if "Error:" in ln), lines[0] if lines else f"{cmd[0]} exited {got.returncode}"))
+
+
+def check_node(text, suffixes=(".cjs", ".mjs")):
+    """Node picks CommonJS or a module by things outside the text, so either will do."""
+    for i, suffix in enumerate(suffixes):
+        try:
+            return run_checker(["node", "--check"], text, suffix)
+        except Broken:
+            if i == len(suffixes) - 1:
+                raise
+
+
+def check_python(text):
+    try:
+        compile(text, "script", "exec", dont_inherit=True)
+    except (SyntaxError, ValueError) as e:
+        raise Broken(f"{e.__class__.__name__}: {e}") from e
+
+
+def check_shell(text):
+    run_checker(["bash", "-n"], text, ".sh")
+    for m in HEREDOC.finditer(text):
+        body = re.sub(r"^\t+", "", m["body"], flags=re.M) if m["dash"] else m["body"]
+        if m["cmd"] == "node":
+            check_node(body, (".mjs",) if "--input-type=module" in m["args"] else (".cjs", ".mjs"))
+        else:
+            check_python(body)
+
+
+def check_json(text):
+    try:
+        json.loads(text)
+    except ValueError as e:
+        raise Broken(f"not JSON: {e}") from e
+
+
+def check_yaml(text):
+    """The YAML itself, a key given twice in one mapping (GitHub refuses the
+    file; PyYAML keeps the last), and a workflow's or action's `run:` scripts."""
+    try:
+        import yaml
+    except ImportError as e:
+        raise Broken("PyYAML is not here to check it") from e
+
+    class Loader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            seen = set()
+            for k, _ in node.value:
+                if isinstance(k, yaml.ScalarNode) and k.value != "<<":
+                    if k.value in seen:
+                        raise Broken(f"line {k.start_mark.line + 1}: the key {k.value} is given twice")
+                    seen.add(k.value)
+            return super().construct_mapping(node, deep)
+
+    try:
+        docs = list(yaml.load_all(text, Loader))
+    except (yaml.YAMLError, ValueError) as e:
+        raise Broken("not YAML: " + " ".join(str(e).split())) from e
+    for doc in docs:
+        if isinstance(doc, dict):
+            check_steps(doc)
+
+
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def default_shell(doc):
+    return mapping(mapping(mapping(doc).get("defaults")).get("run")).get("shell")
+
+
+def check_steps(doc):
+    jobs = [j for j in mapping(doc.get("jobs")).values() if isinstance(j, dict)]
+    for job in [*jobs, mapping(doc.get("runs"))]:
+        windows = "windows" in str(job.get("runs-on"))
+        fallback = default_shell(job) or default_shell(doc) or ("pwsh" if windows else "bash")
+        steps = job.get("steps")
+        for step in steps if isinstance(steps, list) else []:
+            run = mapping(step).get("run")
+            if not isinstance(run, str):
+                continue
+            # An expression is filled in before the shell reads the script.
+            script = EXPRESSION.sub("__expression__", run)
+            shell = str(step.get("shell") or fallback).split()[0]
+            try:
+                if shell in ("bash", "sh"):
+                    check_shell(script)
+                elif shell == "python":
+                    check_python(script)
+            except Broken as e:
+                raise Broken(f"step {step.get('name') or step.get('id') or run.strip().splitlines()[0]}: {e}") from e
+
+
+CHECKS = {".py": check_python, ".sh": check_shell, ".bash": check_shell, ".js": check_node, ".cjs": check_node,
+          ".mjs": lambda text: check_node(text, (".mjs",)), ".json": check_json, ".yml": check_yaml, ".yaml": check_yaml}
+
+
+def parse_problem(path, text):
+    """Why this file's text, or a script embedded in it, does not parse, or
+    None. Nothing in it is run; a kind of file not in CHECKS always passes."""
+    check = CHECKS.get(os.path.splitext(path)[1].lower())
+    try:
+        if check:
+            check(text)
+    except Broken as e:
+        return str(e)
+    return None
+
+
 def apply_file(root, path, threads):
     """Apply each thread's single suggestion to one file, bottom-up so earlier
-    line numbers stay true; an overlapping or out-of-range one is not taken.
+    line numbers stay true; an overlapping or out-of-range one is not taken,
+    nor one that stops a file that parsed from parsing.
     Returns what was replaced, (start, end, new line count) each, so the
     agent's line numbers on the same file can be moved to match."""
     p = Path(root) / path
@@ -386,6 +524,18 @@ def apply_file(root, path, threads):
         for t in threads:
             t.update(status="not-taken", why=f"cannot read {path}: {e.__class__.__name__}")
         return []
+    new, done = replace_lines(path, text, threads)
+    if done and parse_problem(path, new) and not parse_problem(path, text):
+        new, done = replace_lines(path, text, threads, check_each=True)
+    if done:
+        p.write_bytes(new.encode("utf-8"))
+    return done
+
+
+def replace_lines(path, text, threads, check_each=False):
+    """apply_file's edit: the new text and what was replaced, with each
+    thread's status set. `check_each` refuses each suggestion after which the
+    text no longer parses."""
     lines = text.splitlines(keepends=True)
     floor = None  # lowest start line already replaced
     done = []
@@ -398,7 +548,7 @@ def apply_file(root, path, threads):
             t.update(status="not-taken", why="its lines overlap another suggestion's")
             continue
         eol = eol_of(lines[e - 1])
-        raw = t.pop("suggestion")
+        raw = t["suggestion"]
         # An empty fence deletes the lines; "\n" alone is one blank line.
         new = raw[:-1].split("\n") if raw else []
         repl = [ln.rstrip("\r") + (eol or "\n") for ln in new]
@@ -408,13 +558,16 @@ def apply_file(root, path, threads):
             t.update(status="left", why="the file already reads as the suggestion")
             floor = s
             continue
-        lines[s - 1:e] = repl
+        edited = lines[:s - 1] + repl + lines[e:]
+        problem = parse_problem(path, "".join(edited)) if check_each else None
+        if problem:
+            t.update(status="not-taken", why=f"with it on lines {s}-{e}, {path} no longer parses ({plain(problem)})")
+            continue
+        lines = edited
         floor = s
         done.append((s, e, len(repl)))
         t.update(status="fixed", how="suggestion")
-    if done:
-        p.write_bytes("".join(lines).encode("utf-8"))
-    return done
+    return "".join(lines), done
 
 
 def shift(t, replaced):
@@ -1061,7 +1214,14 @@ def main(argv=None):
     h.add_argument("--pr-body", required=True, help="file holding the pull request's body")
     h.add_argument("--sha", required=True, help="the fixer's last push")
     h.add_argument("--out", required=True, help="where to write the new body; not written when it would not change")
+    q = sub.add_parser("parses", help="exit 1 naming each file that does not parse, embedded scripts included")
+    q.add_argument("files", nargs="+")
     a = ap.parse_args(argv)
+    if a.cmd == "parses":
+        bad = [(f, why) for f in a.files if (why := parse_problem(f, Path(f).read_text(encoding="utf-8")))]
+        for f, why in bad:
+            print(f"::error file={f}::{why}")
+        return 1 if bad else 0
     if a.cmd == "trusted":
         writers = {a.login} if a.permission in WRITE_ROLES else set()
         who = source({"author": {"login": a.login, "__typename": a.kind}, "authorAssociation": a.association},

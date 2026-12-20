@@ -96,6 +96,8 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 .github/actions/easy-fixes/fixer.test.py
+      # Every workflow and action here, and the scripts embedded in them.
+      - run: python3 .github/actions/easy-fixes/fixer.py parses .github/workflows/*.yml .github/actions/*/action.yml
 
   # The workflow run on this repo's own PRs against the engine they carry. A
   # measurement, so it stays out of ci-gate's needs; ~10 s per push.
