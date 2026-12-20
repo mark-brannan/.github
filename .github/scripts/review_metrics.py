@@ -411,6 +411,7 @@ def by_run(rows):
     rev = [r for r in rows if is_review(r.get("job", ""))]
     paid = [r for r in rows if r.get("ran", "")]
     head = rev[0] if rev else next((r for r in paid if segment(r.get("job", "")) != "triage"), rows[0])
+    rv = rev[0] if rev else {}  # no review job: no model, effort or turns, never another job's
     first = lambda k: next((r[k] for r in rows if r.get(k)), "")
     odd = next((r.get("conclusion", "") for r in rows if r.get("conclusion", "") not in ("success", "skipped", "")), "")
     return {"repo": rows[0]["repo"], "pr": rows[0]["pr"], "run": rows[0]["run"], "jobs": len(rows),
@@ -419,11 +420,11 @@ def by_run(rows):
             "started": min((r.get("started", "") for r in rows if r.get("started", "")), default=""),
             "ended": max((r.get("ended", "") for r in rows if r.get("ended", "")), default=""),
             "ran": bool(paid),
-            "model": head.get("model", ""), "effort": head.get("effort", ""),
+            "model": rv.get("model", ""), "effort": rv.get("effort", ""),
             "tier": first("tier"), "why": first("why"), "paths": first("paths"),
             "cost": sum(r.get("cost") or 0 for r in rows) if paid else None,
-            "review_cost": head.get("cost") if head.get("ran") else None,
-            "turns": head.get("turns"), "ms": head.get("ms")}
+            "review_cost": rv.get("cost") if rv.get("ran") else None,
+            "turns": rv.get("turns"), "ms": rv.get("ms")}
 
 
 def runs_from(rows):
@@ -513,6 +514,8 @@ def markdown(runs, ths, since):
                money(sum(r.get("review_cost") or 0 for r in ran) / len(ran)) if ran else "-"),
            "%d bot threads: %s." % (len(ths), ", ".join("%d %s" % (n[k], k) for k in
                                     ("fixed", "declined", "ignored", "judgment", "open", "other") if n[k])),
+           "Spend is the first result in each job's log; a job that ran several invocations (checks, the fixer) "
+           "counts only its first, so these figures are a floor.",
            "Per fixed thread: %s." % (money(spend / n["fixed"]) if n["fixed"] else "no fixed threads"),
            "Reactions on the bot's first comments: %d 👍, %d 👎." % (
                sum(t["up"] for t in ths), sum(t["down"] for t in ths))]

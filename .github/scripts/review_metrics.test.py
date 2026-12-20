@@ -386,6 +386,12 @@ class ByRun(unittest.TestCase):
         self.assertEqual(got[0]["conclusion"], "failure")
         self.assertIn("| failure | 1 |", rm.markdown(got, [], "2026-12-11"))
 
+    def test_a_run_with_no_review_job_has_no_model_and_the_report_says_spend_is_a_floor(self):
+        got = rm.runs_from([self.job("triage", True, "claude-sonnet-5-5", 0.2),
+                            self.job("checks", True, "claude-sonnet-5-5", 0.3)])
+        self.assertEqual((got[0]["model"], got[0]["review_cost"], got[0]["ran"]), ("", None, True))
+        self.assertIn("so these figures are a floor", rm.markdown(got, [], "2026-12-11"))
+
     def test_a_row_read_back_is_not_grouped_again(self):
         once = rm.runs_from([self.job("review", True, "m", 1.0)])
         self.assertEqual(rm.runs_from(once), once)
