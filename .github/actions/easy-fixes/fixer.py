@@ -947,10 +947,16 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None):
     return {"replies": replies, "summary": "\n".join(md) + "\n", "counts": counts}
 
 
-# The conflict path. A conflict goes to the model only when it is small and
-# plain text; every rule below sends it to the author instead, with the branch
-# left as it was.
+# The conflict path. A file a program writes needs no model: npm rebuilds its
+# lockfile, and a golden takes the base's picture (a redraw is the branch's
+# next step, and its goldens check says which). A small plain-text conflict
+# goes to the model; every rule below sends the rest to the author, with the
+# branch left as it was. MAX_CONFLICTS counts only the model's files.
 MAX_CONFLICTS = 5
+NPM_LOCKS = {"package-lock.json", "npm-shrinkwrap.json"}
+GOLDEN = re.compile(r"(?:^|/)goldens?/.*\.(?:png|jpe?g|webp)$", re.I)
+NPM_NOTE = "rebuilt by npm, keeping both sides' packages and the base's version where both moved one"
+GOLDEN_NOTE = "took the base's picture; redraw it if this branch changes what it shows"
 LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
              "poetry.lock", "Pipfile.lock", "uv.lock", "Cargo.lock", "Gemfile.lock",
              "composer.lock", "flake.lock"}
@@ -1023,20 +1029,61 @@ def conflict_problem(root, path, stages, attr):
     return None
 
 
+def written_by(root, path, stages):
+    """`npm` or `golden` for a conflicted file a program writes, else None."""
+    if path_problem(root, path) or not {2, 3} <= set(stages) \
+            or any(mode in ("120000", "160000") for mode, _ in stages.values()):
+        return None
+    if path.rsplit("/", 1)[-1] in NPM_LOCKS:
+        return "npm"
+    return "golden" if GOLDEN.search(path) else None
+
+
+def rebuild_lock(root, path, stages):
+    """npm's own lockfile merge; why it failed, or None. npm keeps its first
+    side where both moved a package, so the base goes first: a merge never
+    takes a version back from the base. No package script runs."""
+    where = Path(root, path)
+    with tempfile.TemporaryDirectory() as tmp:
+        sides = []
+        for stage in (3, 1, 2):
+            f = Path(tmp, str(stage))
+            f.write_bytes(git(root, "cat-file", "blob", stages[stage][1]) if stage in stages else b"")
+            sides.append(str(f))
+        where.write_bytes(subprocess.run(["git", "merge-file", "-p", "--diff3", *sides],
+                                         capture_output=True).stdout)
+    try:
+        r = subprocess.run(["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"],
+                           cwd=where.parent, capture_output=True, text=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"npm could not rebuild it: {type(e).__name__}"
+    if r.returncode:
+        err = next((ln for ln in r.stderr.splitlines() if ln.strip()), "no message")
+        return "npm could not rebuild it: " + plain(err)
+    try:
+        json.loads(where.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "npm left it unreadable"
+    return None
+
+
 def conflicts(root, max_files=MAX_CONFLICTS):
     """After `git merge --no-commit`: the conflicted files, and whether the
-    model may resolve them (`resolve`), git merged cleanly (`clean`), or a rule
+    fixer may resolve them (`resolve`: `model` for the model, `npm` and
+    `golden` for the check after it), git merged cleanly (`clean`), or a rule
     sends them to the author (`escalate`, with the rule and each file's why)."""
     entries = unmerged(root)
     files = sorted(entries)
     if not files:
         return {"status": "clean", "files": []}
-    if len(files) > max_files:
+    kinds = {f: written_by(root, f, entries[f]) for f in files}
+    model = [f for f in files if not kinds[f]]
+    if len(model) > max_files:
         return {"status": "escalate", "files": files,
-                "rule": f"more than {max_files} conflicted files ({len(files)})", "problems": {}}
-    at = attrs(root, [f for f in files if SAFE_PATH.match(f)])
+                "rule": f"more than {max_files} conflicted files ({len(model)})", "problems": {}}
+    at = attrs(root, [f for f in model if SAFE_PATH.match(f)])
     problems = {}
-    for f in files:
+    for f in model:
         why = conflict_problem(root, f, entries[f], at.get(f, {}))
         if why:
             problems[f] = why
@@ -1044,8 +1091,10 @@ def conflicts(root, max_files=MAX_CONFLICTS):
         return {"status": "escalate", "files": files, "problems": problems,
                 "rule": "a conflicted file the fixer leaves to the author"}
     hunks = {f: len(re.findall(rb"^<{7}(?: |\r?$)", (Path(root) / f).read_bytes(), re.M))
-             for f in files}
-    return {"status": "resolve", "files": files, "hunks": hunks}
+             for f in model}
+    return {"status": "resolve", "files": files, "model": model, "hunks": hunks,
+            "npm": [f for f in files if kinds[f] == "npm"],
+            "golden": [f for f in files if kinds[f] == "golden"]}
 
 
 def notes(answers, files):
@@ -1059,14 +1108,29 @@ def notes(answers, files):
     return {f: out.get(f, "no note from the model") for f in files}
 
 
-def resolved(root, files, answers=""):
+def resolved(root, files, answers="", npm=(), golden=()):
     """After the model: every conflicted file still there, free of markers and
     safe to commit. Any other tracked file changed in the worktree goes back
     to the merge's version in the index, as the gate reverts what no thread
     names: the model can edit only the conflicted files, so such a change is
-    the action's own (its restore-config) or nobody's to make."""
+    the action's own (its restore-config) or nobody's to make. The goldens and
+    then the lockfiles are settled here, the latter off the package.json the
+    model left."""
     problems = {}
+    entries = unmerged(root) if npm or golden else {}
+    for f in golden:
+        Path(root, f).write_bytes(git(root, "cat-file", "blob", entries[f][3][1]))
+    for f in npm:
+        manifest = Path(root, f).with_name("package.json")
+        if manifest.is_file() and MARKER.search(manifest.read_bytes()):
+            why = "its package.json is still conflicted"
+        else:
+            why = rebuild_lock(root, f, entries[f])
+        if why:
+            problems[f] = why
     for f in files:
+        if f in problems:
+            continue
         why = path_problem(root, f)
         if not why:
             try:
@@ -1083,9 +1147,11 @@ def resolved(root, files, answers=""):
     if problems:
         rule = ("the model left a conflict unresolved"
                 if any("markers" in w for w in problems.values())
+                else "npm could not rebuild a lockfile" if set(problems) <= set(npm)
                 else "the resolved tree failed the fixer's gate")
         return {"ok": False, "files": files, "rule": rule, "problems": problems, "reverted": reverted}
-    return {"ok": True, "files": files, "notes": notes(answers, files), "reverted": reverted}
+    said = {**notes(answers, files), **dict.fromkeys(npm, NPM_NOTE), **dict.fromkeys(golden, GOLDEN_NOTE)}
+    return {"ok": True, "files": files, "notes": said, "reverted": reverted}
 
 
 def merge_tree(root, base, head):
@@ -1241,7 +1307,8 @@ def main(argv=None):
             answers = Path(a.answers).read_text(errors="replace") if a.answers else ""
         except OSError:
             answers = ""
-        res = resolved(a.root, json.loads(Path(a.conflicts).read_text())["files"], answers)
+        c = json.loads(Path(a.conflicts).read_text())
+        res = resolved(a.root, c["files"], answers, c.get("npm", ()), c.get("golden", ()))
     elif a.cmd == "merge-tree":
         res = merge_tree(a.root, a.base, a.head)
     elif a.cmd == "merge-comment":

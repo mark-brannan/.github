@@ -9,7 +9,7 @@ workflows; the substance lives here, once.
 | `.mergify.yml` | `extends: .github` in the repository's `.mergify.yml` |
 | `.github/workflows/ci-gate.yml` | `uses: mark-brannan/.github/.github/workflows/ci-gate.yml@main` from a job named `ci-gate` |
 | `.github/workflows/claude-review.yml` | `uses: mark-brannan/.github/.github/workflows/claude-review.yml@main`; labels `review:skip` and `review:deep` override its triage |
-| `.github/workflows/conflict-sweep.yml` | `uses: mark-brannan/.github/.github/workflows/conflict-sweep.yml@main`; hands conflicting PRs to the fixer |
+| `.github/workflows/conflict-sweep.yml` | `uses: mark-brannan/.github/.github/workflows/conflict-sweep.yml@main`; fixes conflicting PRs when main moves |
 | `.github/workflows/pr-labels.yml` | `uses: mark-brannan/.github/.github/workflows/pr-labels.yml@main`; holds `Has Conflict` and `fixup-hard` on PRs |
 | `.github/workflows/nonempty-diff.yml` | `uses: mark-brannan/.github/.github/workflows/nonempty-diff.yml@main`; fails an empty PR and any PR that adds a line starting with a tab; files exempt from the tab check are listed in `.github/config/no-tabs-allowlist.txt` |
 | `.github/workflows/changelog-line.yml` | `uses: mark-brannan/.github/.github/workflows/changelog-line.yml@main`, with `pull-requests: read`, in `ci-gate`'s needs; fails a PR the release notes would list whose description has no "Changelog line" |
@@ -18,7 +18,7 @@ workflows; the substance lives here, once.
 | `.github/workflows/duplication.yml` | `uses: mark-brannan/.github/.github/workflows/duplication.yml@main`, with `pull-requests: write`, outside `ci-gate`'s needs; posts the new clones and repeated literals a PR adds as a PR comment, never a gate |
 | `.github/workflows/prose-budget.yml` | `uses: mark-brannan/.github/.github/workflows/prose-budget.yml@main`; the engine is `prose-budget` in `mark-brannan/claude` (`bin/`), the config is the repository's `docs/budgets.json` or `.prose-budgets.json` |
 | `.github/scripts/review_metrics.py` | run by hand, `python3 .github/scripts/review_metrics.py --days 30` with `gh` signed in; what the `claude-review.yml` reviews cost, per run, model and tier, and what became of each comment they left (fixed, declined, ignored, judgment); `--raw` keeps every comment in full, and `--from` re-reads that file with no network, so a reclassification never refetches |
-| `.github/scripts/conflict_latency.py` | `python3 .github/scripts/conflict_latency.py --days 30`: the label delay and the hand-over delay, per repo |
+| `.github/scripts/conflict_latency.py` | `python3 .github/scripts/conflict_latency.py --days 30`: push-to-hand-over delay per conflict, per repo |
 | `.github/actions/npm-test-prose-fallback` | `uses: mark-brannan/.github/.github/actions/npm-test-prose-fallback@main` from an `npm test` step, on a runner with no `prose-budget` engine; pair with the `prose-budget` job above, which is the real gate |
 | `.github/actions/headless-run-cost` | `uses: mark-brannan/.github/.github/actions/headless-run-cost@main` after a headless Claude step; appends the run's cost row to `headless-run.jsonl`, which the caller uploads as the `headless-run` artifact |
 
