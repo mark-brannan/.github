@@ -672,13 +672,13 @@ def fetch(repos, workflow, since, until, force, keep=None, dry=False, jobs=None)
     print("%s: %d runs, %d already read; about %d API calls of the %d left this hour" % (
         NAME, sum(len(v) for v in listed.values()), len(have), need, left), file=sys.stderr)
     if dry:
-        return [], []
+        return [], [], []
     if PACE:
         PACE.probe = probe
     elif need > left // 2 and not force:
         die("that is more than half the hourly budget every session shares; "
             "narrow --days or --repos, take the long way with --pace, or pass --force")
-    runs, raw = [], []
+    runs, raw, jobs = [], [], []
     for repo in repos:
         print("%s: %s" % (NAME, repo), file=sys.stderr)
         index = pr_index(repo, since) if todo[repo] else {}
@@ -708,7 +708,7 @@ def fetch(repos, workflow, since, until, force, keep=None, dry=False, jobs=None)
                 raw.append({**t, "repo": repo, "pr": pr, "pr_state": state, "run": r.get("run", ""),
                             "model": r.get("model", ""), "tier": r.get("tier", "") or "pre-triage",
                             "paths": r.get("paths", "") or "pre-triage"})
-    return runs, raw
+    return runs, raw, jobs
 
 
 RUNS_FIELDS = ["repo", "pr", "run", "jobs", "conclusion", "started", "ended", "ran", "model", "effort", "tier",
