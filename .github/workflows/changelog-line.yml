@@ -78,7 +78,9 @@ jobs:
           if (!line)
             done(
               '::error::this pull request will be listed in the release notes, and has no note. ' +
-                'Add a "## Changelog line" section to its description saying in one line what changes ' +
+                (start < 0
+                  ? 'Add a "## Changelog line" section to its description saying in one line what changes '
+                  : 'Under "## Changelog line" in its description, say in one line what changes ') +
                 'for a user, or "none" if no user can notice. Then re-run this job.',
               1
             )
