@@ -2,7 +2,9 @@
 # review_metrics: what the shared Claude review costs and what it buys
 # (mark-brannan/.github#70). A measurement, never a gate.
 #
-# Spend: every run of each repo's review workflow in the window, read from its
+# Spend: every run of each repo's review workflow in the window, one row a run
+# (its jobs, triage and checks and review, are read one by one and folded: the
+# model, effort and turns are the review job's, the cost the sum of theirs), read from its
 # job log, where claude-code-action prints the session's init message (the
 # model) and its result message (total_cost_usd, turns, wall time), and where
 # the triage step (#69) leaves its "review triage: <tier>" notice and its
@@ -42,8 +44,8 @@
 #
 # --repos defaults to every non-archived repo of --owner whose workflow FILE
 # (default claude-code-review.yml) exists. Markdown goes to stdout; the CSVs
-# hold one row per run and one per thread. --raw also keeps everything read,
-# as JSON lines: every run, and every bot thread with each comment in full,
+# hold one row per run (its jobs folded) and one per thread. --raw also keeps everything read,
+# as JSON lines: every run, a line to a job so a later change to the fold replays, and every bot thread with each comment in full,
 # its author and reactions. --from rebuilds the report from such a file with
 # no network, classing the threads by the rules as they are now, so a change
 # to the classes re-reads old data instead of fetching it again. --out DIR writes
@@ -96,6 +98,7 @@ TRIAGE = re.compile(r"^##\[notice\]review triage: (skip|default|deep) \((.*)\)\s
 ARGS = re.compile(r"^\s+claude_args: ")
 EFFORT = re.compile(r"--effort\s+([a-z]+)")
 CLASSES = re.compile(r"^\s+CLASSES: ((?:[a-z]+=\d+ ?)+)$")
+SHA = re.compile(r"\s*\([0-9a-f]{7,40}\)")
 ACTION = re.compile(r"^##\[group\]Run anthropics/claude-code-action@")
 # The review's own input echo: track_progress until .github#96 dropped it, display_report since.
 TRACK = re.compile(r"^\s+(?:track_progress: true|display_report: false)\s*$")
@@ -381,6 +384,71 @@ def rows_of(repo, run, index=None):
     return rows
 
 
+def segment(job):
+    """The job's own name: the last of a conditional name's alternatives
+    (`... && 'review (not on a comment)' || 'review'`), minus the caller's
+    "review / " prefix."""
+    last = job.split("||")[-1] if "||" in job else job.rsplit("/ ", 1)[-1]
+    return last.strip().strip("'")
+
+
+def is_review(job):
+    return segment(job) == "review" or segment(job).startswith("review (")
+
+
+def by_run(rows):
+    """One row for a run, from its job rows (a run is the workflow's whole
+    pass: triage, checks, review, fixer; each job is a row of its own in what
+    is read). The model, effort, turns and wall time are the review job's, never
+    triage's; the cost is the sum of what each job's log reports (parse_log reads the first
+    result of each), with the review's own beside it. The run
+    spent tokens when any job did, so no job's spend drops out; the model is what
+    the review job's init message named, whether or not it got to a result.
+    A row already one run's (no `job` split to undo, or read back from --raw)
+    comes through as it is."""
+    if len(rows) == 1 and "review_cost" in rows[0]:
+        return rows[0]
+    rev = [r for r in rows if is_review(r.get("job", ""))]
+    paid = [r for r in rows if r.get("ran", "")]
+    head = rev[0] if rev else next((r for r in paid if segment(r.get("job", "")) != "triage"), rows[0])
+    rv = rev[0] if rev else {}  # no review job: no model, effort or turns, never another job's
+    first = lambda k: next((r[k] for r in rows if r.get(k)), "")
+    odd = next((r.get("conclusion", "") for r in rows if r.get("conclusion", "") not in ("success", "skipped", "")), "")
+    return {"repo": rows[0]["repo"], "pr": rows[0]["pr"], "run": rows[0]["run"], "jobs": len(rows),
+            "conclusion": head.get("conclusion", "") if rev and head.get("conclusion") != "skipped"
+            else (odd or head.get("conclusion", "")),
+            "started": min((r.get("started", "") for r in rows if r.get("started", "")), default=""),
+            "ended": max((r.get("ended", "") for r in rows if r.get("ended", "")), default=""),
+            "ran": bool(paid),
+            "model": rv.get("model", ""), "effort": rv.get("effort", ""),
+            "tier": first("tier"), "why": first("why"), "paths": first("paths"),
+            "cost": sum(r.get("cost") or 0 for r in rows) if paid else None,
+            "review_cost": rv.get("cost") if rv.get("ran") else None,
+            "turns": rv.get("turns"), "ms": rv.get("ms")}
+
+
+def runs_from(rows):
+    """Job rows in read order, as one row per run, in the order each run first appears."""
+    grouped = {}
+    for r in rows:
+        grouped.setdefault((r["repo"], r["run"]), []).append(r)
+    return [by_run(v) for v in grouped.values()]
+
+
+def recharge(runs, raw):
+    """Each thread charged again, now the runs are folded: a raw file from
+    before the fold charged it to whichever job started last (checks, say, a
+    moment after the review), and so to that job's model."""
+    by_pr = defaultdict(list)
+    for r in runs:
+        by_pr[(r["repo"], r["pr"])].append(r)
+    for t in raw:
+        r = charge(by_pr.get((t["repo"], t["pr"]), []), t) or {}
+        t.update(run=r.get("run", ""), model=r.get("model", ""), tier=r.get("tier", "") or "pre-triage",
+                 paths=r.get("paths", "") or "pre-triage")
+    return raw
+
+
 def collect(repo, runs, index=None):
     """(run id, its rows) for each run, in order; one at a time under --pace."""
     with ThreadPoolExecutor(1 if PACE else WORKERS) as pool:
@@ -440,8 +508,12 @@ def markdown(runs, ths, since):
     for t in ths:
         n[t["class"]] += 1
     out = ["## Claude review: spend and outcome since %s" % since, "",
-           "%d review runs, %d of them spent tokens, on %d pull requests: %s API-equivalent, %s per review." % (
-               len(runs), len(ran), len(prs), money(spend), money(spend / len(ran)) if ran else "-"),
+           "%d review runs, %d of them spent tokens, on %d pull requests: %s API-equivalent, %s per run "
+           "(the review job alone, %s)." % (
+               len(runs), len(ran), len(prs), money(spend), money(spend / len(ran)) if ran else "-",
+               money(sum(r.get("review_cost") or 0 for r in ran) / len(ran)) if ran else "-"),
+           "Spend is the first result of each job's log; a job that ran several invocations is counted "
+           "for the first only, so these figures are a floor.",
            "%d bot threads: %s." % (len(ths), ", ".join("%d %s" % (n[k], k) for k in
                                     ("fixed", "declined", "ignored", "judgment", "open", "other") if n[k])),
            "Per fixed thread: %s." % (money(spend / n["fixed"]) if n["fixed"] else "no fixed threads"),
@@ -456,7 +528,7 @@ def markdown(runs, ths, since):
     for r in runs:
         if not r["ran"]:
             if r["tier"] == "skip":
-                why = "skip: %s" % r["why"]
+                why = "skip: %s" % SHA.sub("", r["why"])
             elif r["conclusion"] == "success":
                 why = "review step skipped (fingerprint or no token)"
             else:
@@ -591,7 +663,7 @@ def estimate(runs, repos):
     return runs * (1 + JOBS_PER_RUN + EXTRA_PER_RUN) + CALLS_PER_REPO * repos
 
 
-def fetch(repos, workflow, since, until, force, keep=None, dry=False):
+def fetch(repos, workflow, since, until, force, keep=None, dry=False, jobs=None):
     listed = {repo: runs_of(repo, workflow, since, until) for repo in repos}
     have = {k["run"]: k["rows"] for k in keep.load("runs.jsonl")} if keep else {}
     read = {(k["repo"], k["pr"]): k for k in keep.load("threads.jsonl")} if keep else {}
@@ -617,8 +689,10 @@ def fetch(repos, workflow, since, until, force, keep=None, dry=False):
             have[run_id] = rows
             if keep:
                 keep.add("runs.jsonl", {"run": run_id, "rows": rows})
-        rs = [row for r in listed[repo] for row in have.get(r["id"], [])]
+        rs = [by_run(have[r["id"]]) for r in listed[repo] if have.get(r["id"])]
         runs += rs
+        if jobs is not None:  # what --raw keeps, so a later change to the fold replays
+            jobs += [row for r in listed[repo] for row in have.get(r["id"], [])]
         by_pr = defaultdict(list)
         for r in rs:
             if r["pr"] is not None:
@@ -640,8 +714,8 @@ def fetch(repos, workflow, since, until, force, keep=None, dry=False):
     return runs, raw
 
 
-RUNS_FIELDS = ["repo", "pr", "run", "job", "conclusion", "started", "ended", "ran", "model", "effort", "tier",
-               "why", "paths", "cost", "turns", "ms"]
+RUNS_FIELDS = ["repo", "pr", "run", "jobs", "conclusion", "started", "ended", "ran", "model", "effort", "tier",
+               "why", "paths", "cost", "review_cost", "turns", "ms"]
 THREAD_FIELDS = ["repo", "pr", "run", "at", "class", "rule", "matched", "reply", "url", "model", "tier", "paths",
                  "path", "up", "down", "first_line"]
 
@@ -679,8 +753,8 @@ def main():
         with open(a.source) as f:
             lines = [json.loads(ln) for ln in f if ln.strip()]
         since = next((ln["since"] for ln in lines if ln["kind"] == "meta"), "?")
-        runs = [ln for ln in lines if ln["kind"] == "run"]
-        raw = [ln for ln in lines if ln["kind"] == "thread"]
+        runs = runs_from([ln for ln in lines if ln["kind"] == "run"])
+        raw = recharge(runs, [ln for ln in lines if ln["kind"] == "thread"])
     else:
         global PACE
         if a.pace:
@@ -715,7 +789,8 @@ def main():
         if pinned and not os.path.exists(pinned):
             with open(pinned, "w") as f:
                 json.dump(meta, f)
-        runs, raw = fetch(repos, meta["workflow"], lo, hi, a.force, keep, a.dry_run)
+        jobs = []
+        runs, raw = fetch(repos, meta["workflow"], lo, hi, a.force, keep, a.dry_run, jobs)
         if a.dry_run:
             return
         if a.raw:
@@ -723,7 +798,7 @@ def main():
             with open(a.raw, "w") as f:
                 f.write(json.dumps({"kind": "meta", "since": since, "until": meta["until"], "taken": taken,
                                     "repos": repos}) + "\n")
-                for r in runs:
+                for r in jobs:
                     f.write(json.dumps({"kind": "run", **r}) + "\n")
                 for t in raw:
                     f.write(json.dumps({"kind": "thread", **t}) + "\n")

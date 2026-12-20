@@ -336,6 +336,103 @@ class Replay(unittest.TestCase):
         self.assertIn("| deep | 1 | $2.00 | $2.00 | 1 | 1 | 0 | 0 | 0 | $2.00 |", out)
 
 
+class ByRun(unittest.TestCase):
+    """One run is one row, whatever number of jobs it had."""
+    def job(self, name, ran, model="", cost=None, run=1, **kw):
+        return {"repo": "o/r", "pr": 7, "run": run, "job": "review / " + name, "conclusion": kw.get("conclusion", "success"),
+                "started": "2026-12-11T00:00:00Z",
+                "ended": "2026-12-11T00:09:00Z", "ran": ran, "model": model, "effort": kw.get("effort", ""),
+                "tier": kw.get("tier", "deep"), "why": kw.get("why", "x"), "paths": "risky", "cost": cost,
+                "turns": kw.get("turns"), "ms": kw.get("ms")}
+
+    def test_a_run_with_several_jobs_is_one_row_with_the_review_jobs_model(self):
+        rows = [self.job("triage", True, "claude-sonnet-5-5", 0.25),
+                self.job("review", True, "claude-fable-5-1", 3.5, effort="high", turns=9, ms=5),
+                self.job("checks", True, "claude-sonnet-5-5", 0.25),
+                self.job("fixer", False)]
+        got = rm.runs_from(rows)
+        self.assertEqual(len(got), 1)
+        r = got[0]
+        self.assertEqual((r["model"], r["effort"], r["turns"], r["ran"], r["jobs"]),
+                         ("claude-fable-5-1", "high", 9, True, 4))
+        self.assertAlmostEqual(r["cost"], 4.0)
+        self.assertAlmostEqual(r["review_cost"], 3.5)
+        md = rm.markdown(got, [], "2026-12-11")
+        self.assertIn("1 review runs, 1 of them spent tokens", md)
+        self.assertIn("| claude-fable-5-1 | 1 | $4.00 |", md)
+        self.assertNotIn("claude-sonnet-5-5", md)
+
+    def test_the_conditional_job_names_are_the_review_too(self):
+        name = ("(github.event_name == 'issue_comment') && 'review (not on a comment)' || 'review'")
+        self.assertTrue(rm.is_review("review / " + name))
+        self.assertFalse(rm.is_review("review / triage"))
+        self.assertFalse(rm.is_review("review / (x) && 'checks (not on a comment)' || 'checks'"))
+
+    def test_skipped_runs_group_by_reason_not_by_head(self):
+        def skip(run, sha):
+            return [self.job("triage", False, tier="skip", run=run,
+                             why="follow-up: nothing changed since the last reviewed head (%s)" % sha),
+                    self.job("review (not on a comment)", False, run=run, tier="skip",
+                             why="follow-up: nothing changed since the last reviewed head (%s)" % sha)]
+        rows = skip(1, "5d00c2d") + skip(2, "5bcc1c6") + skip(3, "22cbd46")
+        md = rm.markdown(rm.runs_from(rows), [], "2026-12-11")
+        self.assertIn("| skip: follow-up: nothing changed since the last reviewed head | 3 |", md)
+        self.assertIn("3 review runs, 0 of them spent tokens", md)
+
+    def test_a_failed_triage_is_not_reported_as_the_skipped_review(self):
+        rows = [self.job("triage", False, conclusion="failure", tier="", why=""),
+                self.job("review", False, conclusion="skipped", tier="", why="")]
+        got = rm.runs_from(rows)
+        self.assertEqual(got[0]["conclusion"], "failure")
+        self.assertIn("| failure | 1 |", rm.markdown(got, [], "2026-12-11"))
+
+    def test_a_run_with_no_review_job_has_no_model_and_the_report_says_spend_is_a_floor(self):
+        got = rm.runs_from([self.job("triage", True, "claude-sonnet-5-5", 0.2),
+                            self.job("checks", True, "claude-sonnet-5-5", 0.3)])
+        self.assertEqual((got[0]["model"], got[0]["review_cost"], got[0]["ran"]), ("", None, True))
+        self.assertIn("so these figures are a floor", rm.markdown(got, [], "2026-12-11"))
+
+    def test_a_row_read_back_is_not_grouped_again(self):
+        once = rm.runs_from([self.job("review", True, "m", 1.0)])
+        self.assertEqual(rm.runs_from(once), once)
+
+    def test_spend_of_a_run_whose_review_job_spent_nothing_still_counts(self):
+        rows = [self.job("triage", True, "claude-sonnet-5-5", 0.20), self.job("review", False, "claude-fable-5-1", conclusion="failure"),
+                self.job("checks", True, "claude-sonnet-5-5", 0.25)]
+        got = rm.runs_from(rows)
+        self.assertEqual((got[0]["ran"], got[0]["model"], got[0]["review_cost"]), (True, "claude-fable-5-1", None))
+        md = rm.markdown(got, [], "2026-12-11")
+        self.assertIn("$0.45 API-equivalent", md)
+        self.assertNotIn("Runs that spent nothing", md)
+
+    def test_from_old_job_rows_recharges_a_thread_to_the_review_jobs_model(self):
+        rows = [self.job("review", True, "claude-fable-5-1", 3.0), self.job("checks", True, "claude-sonnet-5-5", 0.2)]
+        rows[1]["started"] = "2026-12-11T00:00:02Z"
+        t = thread("off by one", [("solace", "Fixed in abc1234")], resolved=True)
+        t.update({"kind": "thread", "repo": "o/r", "pr": 7, "pr_state": "MERGED", "path": "a.py",
+                  "at": "2026-12-11T00:05:00Z", "run": 1, "model": "claude-sonnet-5-5", "tier": "deep",
+                  "paths": "risky"})
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            for ln in [{"kind": "meta", "since": "2026-12-11"}] + [{"kind": "run", **r} for r in rows] + [t]:
+                f.write(json.dumps(ln) + "\n")
+        out = subprocess.run([sys.executable, str(spec.origin), "--from", f.name],
+                             capture_output=True, text=True, check=True).stdout
+        self.assertIn("| claude-fable-5-1 | 1 | $3.20 | $3.20 | 1 | 1 |", out)
+
+    def test_from_the_raw_job_rows_of_a_window_counts_runs(self):
+        rows = []
+        for run in range(1, 4):
+            rows += [self.job("triage", run != 3, "claude-sonnet-5-5" if run != 3 else "", 0.2 if run != 3 else None, run=run),
+                     self.job("review", run != 3, "claude-opus-5-5" if run != 3 else "", 1.0 if run != 3 else None,
+                              run=run)]
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            for ln in [{"kind": "meta", "since": "2026-12-11"}] + [{"kind": "run", **r} for r in rows]:
+                f.write(json.dumps(ln) + "\n")
+        out = subprocess.run([sys.executable, str(spec.origin), "--from", f.name],
+                             capture_output=True, text=True, check=True).stdout
+        self.assertIn("3 review runs, 2 of them spent tokens", out)
+
+
 class Fetch(unittest.TestCase):
     """The network is faked: gh_json answers from a table of runs by creation time."""
     T0 = dt.datetime(2026, 9, 14, tzinfo=dt.timezone.utc)
@@ -391,6 +488,16 @@ class Fetch(unittest.TestCase):
             rm.fetch(["o/r"], "w.yml", lo, hi, False, keep)
             self.assertEqual(sorted(seen), [1, 2, 3, 4])
 
+    def test_fetch_hands_back_the_job_rows_for_raw_beside_the_folded_runs(self):
+        rm.rows_of = lambda repo, run, index=None: [
+            {"repo": repo, "pr": 7, "run": run["id"], "job": "review / " + n, "ran": False,
+             "started": run["created_at"]} for n in ("triage", "review")]
+        self.runs = self.runs[:3]
+        jobs = []
+        runs, _ = rm.fetch(["o/r"], "w.yml", self.T0, self.T0 + dt.timedelta(days=1), False, None, False, jobs)
+        self.assertEqual((len(runs), len(jobs)), (3, 6))
+        self.assertEqual({j["job"] for j in jobs}, {"review / triage", "review / review"})
+
     def test_over_half_the_budget_refuses_unless_paced(self):
         rm.rows_of = lambda repo, run, index=None: []
         lo, hi = self.T0, self.T0 + dt.timedelta(days=2)
@@ -426,7 +533,7 @@ class Pin(unittest.TestCase):
 
     def run_main(self, *args):
         got, saved = [], (rm.fetch, sys.argv)
-        rm.fetch = lambda repos, workflow, lo, hi, force, keep=None, dry=False: got.append(workflow) or ([], [])
+        rm.fetch = lambda repos, workflow, lo, hi, force, keep=None, dry=False, jobs=None: got.append(workflow) or ([], [])
         sys.argv = ["review_metrics.py", "--repos", "r", *args]
         try:
             rm.main()
