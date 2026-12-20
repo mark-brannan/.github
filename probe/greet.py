@@ -1,2 +1,2 @@
 def greet(name):
-    return "hello " + name.strip()
+    return "Hello, " + name.strip() + "!"
