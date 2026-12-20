@@ -182,12 +182,10 @@ name: Claude PR Review
 #            governing document's own lines
 #            (`followup-risky-only`; the `review:deep` label overrides it, and
 #            no recorded reviewed head to compare never skips). Off by
-#            default, for a caller to turn back on: a docs-only diff under
-#            `docs-skip-lines`; any diff under `skip-under-lines` that touches
-#            no risky path and no governing document (the design set the
+#            default, for a caller to turn back on: a diff of governing
+#            documents alone (`skip-governing-docs`; the design set the
 #            mixed-loops guard names: CLAUDE.md, .claude/rules, ADRs,
-#            decisions); a diff of governing documents alone
-#            (`skip-governing-docs`).
+#            decisions). No skip is set from line count.
 #   default  the caller's `model`, no effort flag: a `form` verdict (every
 #            touched file form-only or mu), on any path; an `unknown`
 #            verdict on a pull request that touches no governing document.
@@ -204,9 +202,9 @@ name: Claude PR Review
 #
 # No path picks a tier. The risky class (anything under .github/, actions,
 # Mergify, CODEOWNERS, hooks, settings, Dockerfiles, plus any glob the caller
-# adds in `risky-paths`) serves the follow-up rule and `skip-under-lines`
-# alone. The follow-up rule lets through a push that changes a risky path or
-# a governing document, so a follow-up to a governing document is reviewed,
+# adds in `risky-paths`) serves the follow-up rule alone. The follow-up
+# rule lets through a push that changes a risky path or a governing document,
+# so a follow-up to a governing document is reviewed,
 # and its tier read from the check, on every run. `deep-over-lines` is
 # retired: still accepted, so no caller breaks, and read by nothing.
 #
@@ -320,16 +318,6 @@ on:
         required: false
         type: string
         default: high
-      skip-under-lines:
-        description: A diff with at most this many changed lines, touching no risky path and no governing document, is not reviewed; 0, the default, disables it
-        required: false
-        type: number
-        default: 0
-      docs-skip-lines:
-        description: A docs-only diff (markdown, text) with at most this many changed lines is not reviewed; 0, the default, disables it
-        required: false
-        type: number
-        default: 0
       skip-governing-docs:
         description: A diff of governing documents alone (CLAUDE.md, .claude/rules, ADRs, decisions, curia) is not reviewed; false, the default, reviews it
         required: false
@@ -351,7 +339,7 @@ on:
         type: number
         default: 4
       risky-paths:
-        description: Extra risky paths, one shell glob per line (or space-separated), matched against each changed path from the repo root like `hooks/*` or `settings.*.json`; added to the built-in list, never replacing it. The class picks no tier; it serves `followup-risky-only` and `skip-under-lines`. The built-in lockfile and governing-document classes are tried first, so a glob for one of those has no effect. For a repo whose hooks and settings sit at the root rather than under .claude/.
+        description: Extra risky paths, one shell glob per line (or space-separated), matched against each changed path from the repo root like `hooks/*` or `settings.*.json`; added to the built-in list, never replacing it. The class picks no tier; it serves `followup-risky-only` alone. The built-in lockfile and governing-document classes are tried first, so a glob for one of those has no effect. For a repo whose hooks and settings sit at the root rather than under .claude/.
         required: false
         type: string
         default: ''
@@ -407,7 +395,7 @@ on:
 
 # The risky class's built-in globs, shell `case` patterns against the path
 # from the repo root: triage's risky_path() reads this list, then the caller's
-# `risky-paths`. They feed the follow-up and skip rules, never the tier; the
+# `risky-paths`. They feed the follow-up rule, never the tier; the
 # fixer fences no path.
 env:
   RISKY_BUILTIN: >-
@@ -553,9 +541,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
-          SKIP_UNDER: ${{ inputs.skip-under-lines }}
           SKIP_GOVERNING: ${{ inputs.skip-governing-docs }}
-          DOCS_SKIP: ${{ inputs.docs-skip-lines }}
           MAX_REVIEWS: ${{ inputs.max-reviews }}
           FOLLOWUP_RISKY_ONLY: ${{ inputs.followup-risky-only }}
           RISKY_PATHS: ${{ inputs.risky-paths }}
@@ -582,7 +568,7 @@ jobs:
             reviews=$(jq '[.[][] | select(.user.login == "claude[bot]" and (.body | startswith("<!-- claude-review-check:") | not))] | length' <<<"$comments") || reviews=unknown
           fi
           mb=$(git merge-base "origin/$BASE" HEAD)
-          # The risky class, one list for the follow-up and skip rules:
+          # The risky class, one list for the follow-up rule:
           # the built-in globs, then the caller's `risky-paths`, each tried
           # as a shell pattern against the path from the repo root.
           risky_path() {
@@ -667,10 +653,6 @@ jobs:
               decision=skip reason="lockfile-only diff"
             elif [ "$SKIP_GOVERNING" = true ] && [ "$files" -gt 0 ] && [ "$design" -eq "$files" ]; then
               decision=skip reason="governing documents only (a bot's comment there is evidence, never a ruling)"
-            elif [ "$files" -gt 0 ] && [ "$docs" -eq "$files" ] && [ "$DOCS_SKIP" -gt 0 ] && [ "$lines" -le "$DOCS_SKIP" ]; then
-              decision=skip reason="docs-only diff of $lines lines (at most $DOCS_SKIP)"
-            elif [ "$risky" -eq 0 ] && [ "$design" -eq 0 ] && [ "$SKIP_UNDER" -gt 0 ] && [ "$lines" -le "$SKIP_UNDER" ]; then
-              decision=skip reason="$lines changed lines (at most $SKIP_UNDER), no risky path or governing document"
             fi
           fi
           case " $LABELS " in *" review:deep "*) deep_label=true ;; *) deep_label=false ;; esac
@@ -1401,6 +1383,7 @@ jobs:
           SEED_HOME: ${{ inputs.seed-home }}
           CALLER_PROMPT: ${{ inputs.prompt }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          TIER: ${{ needs.triage.outputs.decision }}
           FAMILY: ${{ needs.triage.outputs.family }}
           CODERS: ${{ needs.triage.outputs.coders }}
           FAMILY_WHY: ${{ needs.triage.outputs.family-why }}
@@ -1414,6 +1397,8 @@ jobs:
           Run the critical-review skill on this pull request: invoke the Skill
           tool with skill "critical-review" and args "$PR_URL", and follow it.
           You are headless in CI, so three of its steps change.
+
+          CI tier: \`$TIER\`. It sets the skill's /code-review level.
 
           CI triage chose reviewer family $FAMILY from the trailers (coders:
           $CODERS); it stands in for the skill's reviewer step. You are
