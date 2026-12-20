@@ -2,18 +2,20 @@ name: changelog-line
 
 # A release is approved by reading its notes, and a commit title is written for
 # whoever maintains the code, not for whoever runs it. So a pull request that
-# release-please will list -- `feat`, `fix`, `perf`, `revert`, or any type marked `!` -- says what changes for
-# a user, in one line under "## Changelog line" in its body. A change no user
-# can notice says `none`.
+# release-please will list -- `feat`, `fix`, `perf`, `revert`, or any type
+# marked `!` -- says what changes for a user, in one line under
+# "## Changelog line" in its body. A change no user can notice says `none`.
 #
 # The check asks only that the line is there. Whether it is any good is for
 # whoever reads the pull request.
 #
 # Reusable, like pr-title: callers list it in their ci-gate `needs`. Cost: one
 # job of seconds per PR event. It reads the live title and body, so the fix is
-# to edit the pull request and re-run this job. Exempt: a run with no pull
-# request, and Dependabot, which cannot write one. Other bots are not exempt:
-# an agent's pull request needs its line as much as anyone's.
+# to edit the pull request and re-run this job. A push run checks the open pull
+# request whose head is the pushed commit, as pr-title does, so both
+# `ci-gate / gate` runs agree. Exempt: a push with no open pull request, and
+# Dependabot, which cannot write a line. Other bots are not exempt: an agent's
+# pull request needs its line as much as anyone's.
 
 on:
   workflow_call:
@@ -31,22 +33,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.sha }}
         run: |
           node --input-type=module <<'JS'
           import { execFileSync } from 'node:child_process'
 
-          const { REPO, NUMBER } = process.env
+          const { REPO, NUMBER, SHA } = process.env
           const done = (message, code = 0) => {
             console.log(message)
             process.exit(code)
           }
-          if (!NUMBER) done('not a pull request: nothing to check')
+          const api = (path) =>
+            JSON.parse(execFileSync('gh', ['api', `repos/${REPO}/${path}`], { encoding: 'utf8' }))
 
-          const { title, body, user } = JSON.parse(
-            execFileSync('gh', ['api', `repos/${REPO}/pulls/${NUMBER}`], {
-              encoding: 'utf8'
-            })
-          )
+          const number =
+            NUMBER ||
+            api(`commits/${SHA}/pulls`).find((p) => p.state === 'open' && p.head.sha === SHA)?.number
+          if (!number) done(`no open pull request for ${SHA}: nothing to check`)
+
+          const { title, body, user } = api(`pulls/${number}`)
           if (user.login === 'dependabot[bot]') done('opened by Dependabot: not checked')
           if (!/^((feat|fix|perf|revert)(\([^)]+\))?!?|[a-z]+(\([^)]+\))?!): /.test(title))
             done(`ok: "${title}" is not a type the release notes list`)
