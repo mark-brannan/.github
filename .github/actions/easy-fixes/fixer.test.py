@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Tests for the fixer job's script. Run:
 # python3 .github/actions/easy-fixes/fixer.test.py
+# It needs PyYAML, node and bash, which the runner image has.
 #
 # What matters: only this head's open, unanswered threads from a trusted
 # source are taken, each in its lane; a suggestion fence replaces exactly its
@@ -235,6 +236,115 @@ class Plan(unittest.TestCase):
         st = {t["thread_id"]: t["status"] for t in res}
         self.assertEqual(st, {"T1": "not-taken", "T2": "fixed", "T3": "not-taken", "T4": "not-taken"})
         self.assertEqual(r.read("a.txt"), "1\ny\n")
+
+
+# A workflow whose one step is a Node script in a heredoc, cut down from
+# mark-brannan/.github#164.
+NODE_WORKFLOW = """on:
+  workflow_call:
+jobs:
+  line:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          SHA: ${{ github.sha }}
+        run: |
+          node --input-type=module <<'JS'
+          const number =
+            NUMBER ||
+            api(`commits/${SHA}/pulls`).find((p) => p.state === 'open')?.number
+          if (!number) done(`no open pull request for ${SHA}`)
+
+          const { title, user } = api(`pulls/${number}`)
+          if (user.login === 'dependabot[bot]') done('not checked')
+          JS
+"""
+LOOKUP = """          const lookup = () => {
+            try {
+              return api(`commits/${SHA}/pulls`).find((p) => p.state === 'open')?.number
+            } catch {
+              done(`could not look up a pull request for ${SHA}`)
+            }
+          }
+          const number = NUMBER || lookup()
+"""
+
+
+class Parses(unittest.TestCase):
+    """A suggestion that stops its file parsing is not applied, and the same
+    check fails CI on a workflow whose embedded script does not parse."""
+    WF = ".github/workflows/x.yml"
+
+    def check(self, files):
+        r = Repo(files)
+        return subprocess.run(["python3", str(SCRIPT), "parses", *(str(Path(r.root, f)) for f in files)],
+                              capture_output=True, text=True)
+
+    def test_a_suggestion_anchored_three_lines_low_is_refused_and_its_thread_stays_open(self):
+        r = Repo({self.WF: NODE_WORKFLOW})
+        r.plan([node(1, self.WF, 16, fence(LOOKUP), start=14)])
+        self.assertEqual(r.read(self.WF), NODE_WORKFLOW)
+        gated = r.gate([])
+        self.assertEqual(gated["additions"], [])
+        self.assertEqual(gated["threads"][0]["status"], "not-taken")
+        res = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "c" * 40, "--sign", SIGN)
+        self.assertFalse(res["replies"][0]["resolve"])
+        self.assertIn("'number' has already been declared", res["replies"][0]["body"])
+
+    def test_the_same_suggestion_on_its_own_lines_is_applied(self):
+        r = Repo({self.WF: NODE_WORKFLOW})
+        res = r.plan([node(1, self.WF, 13, fence(LOOKUP), start=11)])
+        self.assertEqual(res[0]["status"], "fixed")
+        self.assertIn("NUMBER || lookup()", r.read(self.WF))
+
+    def test_only_the_breaking_suggestion_on_a_file_is_refused(self):
+        r = Repo({"a.py": "x = 1\ny = 2\nz = 3\n"})
+        res = r.plan([node(1, "a.py", 1, fence("x = 10\n")), node(2, "a.py", 2, fence("y = (\n")),
+                      node(3, "a.py", 3, fence("z = 30\n"))])
+        self.assertEqual({t["thread_id"]: t["status"] for t in res}, {"T1": "fixed", "T2": "not-taken", "T3": "fixed"})
+        self.assertEqual(r.read("a.py"), "x = 10\ny = 2\nz = 30\n")
+
+    def test_suggestions_that_parse_only_together_are_both_applied(self):
+        r = Repo({"a.py": "x = 1\ny = 2\nz = 3\n"})
+        res = r.plan([node(1, "a.py", 1, fence("x = (1,\n")), node(2, "a.py", 3, fence("z)\n")),
+                      node(3, "a.py", 2, fence("y,\n"))])
+        self.assertEqual([t["status"] for t in res], ["fixed"] * 3)
+
+    def test_a_file_that_did_not_parse_before_still_takes_its_suggestion(self):
+        r = Repo({"a.py": "print 'old'\nx = 1\n"})
+        res = r.plan([node(1, "a.py", 2, fence("x = 2\n"))])
+        self.assertEqual(res[0]["status"], "fixed")
+
+    def test_each_kind_of_file_is_parsed(self):
+        step = "jobs:\n  a:\n    runs-on: {}\n    steps:\n      - run: |\n{}"
+        good = {
+            "a.py": "x = 1\n", "a.sh": "if true; then echo; fi\n", "a.mjs": "import 'x'\n", "a.js": "const x = 1\n",
+            "a.json": "{}\n", "a.txt": "if (\n", "ps.yml": step.format("windows-latest", "          if ($x) { 1 }\n"),
+            "expr.yml": step.format("ubuntu-latest", "          if [ ${{ a && 'b' }} ]; then echo; fi\n"),
+            "unquoted.yml": step.format("ubuntu-latest", "          node <<JS\n          $CODE (\n          JS\n"),
+        }
+        bad = {
+            "a.py": "x = (\n", "a.sh": "if true; then\n", "a.mjs": "const x = 1\nconst x = 2\n", "a.js": "let (\n",
+            "a.json": "{,}\n", "twice.yml": "a: 1\nb: 2\na: 3\n", "indent.yml": "a:\n  b: 1\n c: 2\n",
+            "run.yml": step.format("ubuntu-latest", "          if true; then\n"),
+            "py.yml": step.format("ubuntu-latest", "          X=1 python3 - \"$A\" <<'PY' || exit 1\n          x = (\n          PY\n"),
+            "action.yml": "runs:\n  using: composite\n  steps:\n    - shell: python\n      run: x = (\n",
+        }
+        for name, text in good.items():
+            with self.subTest(good=name):
+                got = self.check({name: text})
+                self.assertEqual((got.returncode, got.stdout), (0, ""), got.stderr)
+        for name, text in bad.items():
+            with self.subTest(bad=name):
+                got = self.check({name: text})
+                self.assertEqual(got.returncode, 1, got.stderr)
+                self.assertIn(f"{name}::", got.stdout)
+
+    def test_ci_fails_on_the_workflow_the_fixer_broke(self):
+        lines = NODE_WORKFLOW.splitlines(keepends=True)
+        got = self.check({self.WF: "".join(lines[:13]) + LOOKUP + "".join(lines[16:])})
+        self.assertEqual(got.returncode, 1)
+        self.assertIn("'number' has already been declared", got.stdout)
 
 
 class Lanes(unittest.TestCase):
