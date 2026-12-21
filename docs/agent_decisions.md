@@ -224,3 +224,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261220t045730z
 - A conflicted golden takes the base's picture, not the branch's The conflict model is Sonnet at medium, not Haiku at low One sweep hands over at most 5 pull requests, up from 2 A conflict the fixer could not resolve is not retried on the same commit The Has Conflict labeller stays in .github for now; the sweep no longer reads it Undo: revert the PR ([#169](https://github.com/mark-brannan/.github/pull/169))
+
+### 20261221t212152z
+- A fix lost to a moving branch gets its own reply opening, 'Not landed yet', with a hidden mark, rather than a marked 'Left for the author'. Undo: change the one string in fixer.py's report ([#174](https://github.com/mark-brannan/.github/pull/174))
