@@ -248,9 +248,8 @@ def apply_body(threads, text):
             t.update(status="left", why="the pull request's body could not be read")
             continue
         pat, to, n = find_old(new, old, to)
-        if n == 0 and to.strip() and len(whole_lines(re.escape(to)).findall(before)) == 1:
-            t.update(status="rejected", why="the pull request's body already has the body-new text, "
-                     "and no longer the body-old text")
+        if to.strip() and (n == 0 or old in to) and len(whole_lines(re.escape(to)).findall(before)) == 1:
+            t.update(status="rejected", why="the pull request's body already has the body-new text")
         elif n != 1:
             t.update(status="left", why="the body-old text is not in the pull request's body as whole lines" if n == 0
                      else f"the body-old text is in the pull request's body {n} times, not once")
