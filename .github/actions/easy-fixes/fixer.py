@@ -1102,9 +1102,9 @@ def lane_answers(lane_dir):
 
 
 def report(threads, sha, failure, sign, note="", body_failure="", signs=None, raced=False):
-    """One reply per thread and the roll-up. A fix without a commit is `left`,
-    or `raced` when only the moving branch stopped it (`raced`), until it has
-    lost MAX_RACES times before; so is a body edit that was not saved. A fixed or rejected thread is marked
+    """One reply per thread and the roll-up. A fix without a commit is `left`;
+    when only the moving branch stopped it (`raced`) it is `raced` instead,
+    unless it has already lost MAX_RACES times. A body edit that was not saved is `left` too. A fixed or rejected thread is marked
     to be resolved; every other one stays open for the author. An owner
     thread gets no reply.
     `signs` maps a lane to the signature of the model that worked it; a
