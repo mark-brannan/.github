@@ -7,8 +7,10 @@
 # source are taken, each in its lane; a suggestion fence replaces exactly its
 # lines; any path, hooks and workflows included, is fixed like another; an
 # edit no taken thread
-# names never reaches the commit; every thread gets one reply; and only a
-# fixed thread, or one the fixer is sure is moot or invalid, is resolved.
+# names never reaches the commit; every thread gets one reply; only a
+# fixed thread, or one the fixer is sure is moot or invalid, is resolved; and
+# a fix that lost to a moving branch or to another thread on its file is tried
+# again, never written over what the branch holds.
 import base64
 import importlib.util
 import json
@@ -101,11 +103,45 @@ class Repo:
         f = Path(self.tmp("body-out.md"))
         return f.read_text() if f.exists() else None
 
-    def gate(self, agent):
+    def gate(self, agent, again=None):
+        """`again`, the second pass's answers, reads what second() wrote."""
         Path(self.tmp("agent.json")).write_text(json.dumps(agent))
+        extra = []
+        if again is not None:
+            Path(self.tmp("agent-second.json")).write_text(json.dumps(again))
+            extra = ["--second", self.tmp("second.json"), "--second-agent", self.tmp("agent-second.json")]
         res = self.run("gate", "--plan", self.tmp("plan.json"), "--agent", self.tmp("agent.json"),
-                       "--root", self.root)
+                       "--root", self.root, *extra)
         Path(self.tmp("gate.json")).write_text(json.dumps(res))
+        return res
+
+    def second(self, agent):
+        Path(self.tmp("agent.json")).write_text(json.dumps(agent))
+        res = self.run("second", "--plan", self.tmp("plan.json"), "--agent", self.tmp("agent.json"), "--root", self.root)
+        Path(self.tmp("second.json")).write_text(json.dumps(res))
+        return res
+
+    def commit(self, files, message="moved"):
+        """A commit on top of HEAD that the checkout does not move to."""
+        was = g(self.root, "rev-parse", "HEAD").stdout.strip()
+        kept = {p: Path(self.root, p).read_bytes() for p in files if Path(self.root, p).exists()}
+        for p, t in files.items():
+            if t is None:
+                Path(self.root, p).unlink()
+            else:
+                Path(self.root, p).write_text(t)
+        g(self.root, "add", "-A", "--", *files)
+        g(self.root, "commit", "-qm", message, "--", *files)
+        sha = g(self.root, "rev-parse", "HEAD").stdout.strip()
+        g(self.root, "reset", "-q", "--soft", was)
+        g(self.root, "reset", "-q")
+        for p, data in kept.items():
+            Path(self.root, p).write_bytes(data)
+        return sha
+
+    def land(self, onto):
+        res = self.run("land", "--gate", self.tmp("gate.json"), "--onto", onto, "--root", self.root)
+        Path(self.tmp("landed.json")).write_text(json.dumps(res))
         return res
 
 
@@ -556,17 +592,6 @@ class Gate(unittest.TestCase):
         res = r.gate([{"thread_id": "T1", "done": True}])
         self.assertEqual(res["additions"], [])
         self.assertEqual(r.read("hooks/y.py"), "1\n")
-
-    def test_a_file_the_base_moved_is_reverted_not_committed(self):
-        r = Repo({"a.txt": "1\n", "b.txt": "1\n"})
-        r.plan([node(1, "a.txt", 1, fence("A\n")), node(2, "b.txt", 1, fence("B\n"))])
-        Path(r.tmp("moved.txt")).write_text("a.txt\n")
-        res = r.run("gate", "--plan", r.tmp("plan.json"), "--agent", r.tmp("nope.json"),
-                    "--root", r.root, "--moved", r.tmp("moved.txt"))
-        self.assertEqual([a["path"] for a in res["additions"]], ["b.txt"])
-        self.assertEqual(r.read("a.txt"), "1\n")
-        st = {t["thread_id"]: t["status"] for t in res["threads"]}
-        self.assertEqual(st, {"T1": "not-taken", "T2": "fixed"})
 
     def test_missing_agent_file_leaves_agent_threads(self):
         r = Repo({"a.txt": "1\n"})
@@ -1046,7 +1071,7 @@ class Body(unittest.TestCase):
         res = r.gate([])
         self.assertEqual(res["additions"], [])
         rep = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--failure", "nothing to commit", "--sign", SIGN)
-        self.assertEqual(rep["counts"], {"fixed": 2, "rejected": 0, "not-taken": 0, "left": 0, "owner": 0})
+        self.assertEqual(rep["counts"], {"fixed": 2, "rejected": 0, "not-taken": 0, "raced": 0, "left": 0, "owner": 0})
         self.assertIn("pull request's body", rep["replies"][0]["body"])
 
     def test_text_absent_repeated_or_unreadable_is_left_and_the_body_stays(self):
@@ -1064,6 +1089,38 @@ class Body(unittest.TestCase):
         plan = r.plan([node(1, "a.txt", 1, body_fix("Head: 1111111", "Head: 2222222"))])
         self.assertEqual(plan[0]["status"], "left")
 
+    def test_new_text_the_body_already_has_is_moot_and_resolved(self):
+        # The author rewrote the line between the review's read and the plan.
+        r = Repo({"a.txt": "1\n"})
+        plan = r.plan([node(1, "a.txt", 1, body_fix("Head: 9999999", "Head: 1111111")),
+                       node(2, "a.txt", 1, body_fix("Head: 9999999", "Head: 111"))], pr_body=self.BODY)
+        self.assertEqual([t["status"] for t in plan], ["rejected", "left"])
+        self.assertIsNone(r.new_body())
+        r.gate([])
+        rep = r.run("report", "--gate", r.tmp("gate.json"), "--failure", "nothing to commit", "--sign", SIGN)
+        self.assertEqual([x["resolve"] for x in rep["replies"]], [True, False])
+        self.assertIn("Rejected by the fixer: the pull request's body already has", rep["replies"][0]["body"])
+        # An empty new text, or one a sibling's unsaved edit put there, proves nothing.
+        plan = r.plan([node(1, "a.txt", 1, body_fix("gone", "")), node(2, "a.txt", 1, body_fix("Head: 1111111", "Head: 2")),
+                       node(3, "a.txt", 1, body_fix("Head: 1111111", "Head: 2"))], pr_body=self.BODY)
+        self.assertEqual([t["status"] for t in plan], ["left", "body", "left"])
+
+    def test_a_pair_anchored_on_a_head_line_a_push_has_moved_still_applies(self):
+        r = Repo({"a.txt": "1\n"})
+        add = body_fix("Head: 9999999", "Churn: 246 lines, one script.\n\nHead: 9999999")
+        self.assertEqual(r.plan([node(1, "a.txt", 1, add)], pr_body=self.BODY)[0]["status"], "body")
+        self.assertEqual(r.new_body(), "Adds a thing.\n\nChurn: 246 lines, one script.\n\nHead: 1111111\n\n## Pencil: none\n")
+        # A pair that sets the sha is no anchor: the body's is newer.
+        plan = r.plan([node(1, "a.txt", 1, body_fix("Head: 9999999", "Head: 8888888"))], pr_body=self.BODY)
+        self.assertEqual((plan[0]["status"], r.new_body()), ("left", None))
+
+    def test_old_text_quoted_without_the_bodys_backslashes_still_matches(self):
+        r = Repo({"a.txt": "1\n"})
+        plan = r.plan([node(1, "a.txt", 1, body_fix("Tests: `x.py` (6).", "Tests: `x.py` (6).\n\nChurn: 190 lines."))],
+                      pr_body="Adds.\n\nTests: \\`x.py\\` (6).\n")
+        self.assertEqual(plan[0]["status"], "body")
+        self.assertEqual(r.new_body(), "Adds.\n\nTests: `x.py` (6).\n\nChurn: 190 lines.\n")
+
     def test_half_a_pair_or_a_suggestion_beside_it_is_not_taken(self):
         r = Repo({"a.txt": "1\n"})
         half = "🤖 [nit] [easy] x\n```body-new\nHead: 2\n```\n"
@@ -1078,7 +1135,7 @@ class Body(unittest.TestCase):
         r.plan([node(1, "a.txt", 1, body_fix("Head: 1111111", "Head: 2222222"))], pr_body=self.BODY)
         r.gate([])
         rep = r.run("report", "--gate", r.tmp("gate.json"), "--body-failure", "GitHub refused the edit", "--sign", SIGN)
-        self.assertEqual(rep["counts"], {"fixed": 0, "rejected": 0, "not-taken": 0, "left": 1, "owner": 0})
+        self.assertEqual(rep["counts"], {"fixed": 0, "rejected": 0, "not-taken": 0, "raced": 0, "left": 1, "owner": 0})
         self.assertIn("GitHub refused the edit", rep["replies"][0]["body"])
         self.assertFalse(rep["replies"][0]["resolve"])
 
@@ -1115,6 +1172,341 @@ class HeadLine(unittest.TestCase):
         self.assertIn('"$SCRIPT" head-line', wf)
 
 
+class SecondPass(unittest.TestCase):
+    """A finished thread is not undone with an unfinished one on its file: the
+    file goes back, and the finished threads alone are asked for once more."""
+    LONG = "".join(f"{i}\n" for i in range(1, 10))
+    DECLINED = {"thread_id": "T3", "done": False, "why": "needs a helper from another file"}
+
+    def three(self):
+        r = Repo({"h.py": self.LONG, "b.py": "1\n"})
+        r.plan([node(1, "h.py", 1, "🤖 [should] t1"), node(2, "h.py", 5, "🤖 [should] t2"),
+                node(3, "h.py", 9, "🤖 [should] t3"), node(4, "b.py", 1, "🤖 [nit] [easy] t4")])
+        r.write("h.py", "ONE\n2\n3\n4\nFIVE\n6\n7\n8\nhalf\n")
+        r.write("b.py", "B\n")
+        self.first = [{"thread_id": "T1", "done": True}, {"thread_id": "T2", "done": True}, self.DECLINED,
+                      {"thread_id": "T4", "done": True}]
+        return r, r.second(self.first)
+
+    def test_two_finished_threads_land_and_the_declined_ones_half_edit_does_not(self):
+        r, redo = self.three()
+        self.assertEqual(redo["files"], {"h.py": ["T1", "T2"]})
+        self.assertEqual(redo["lane"], "mechanical")
+        self.assertEqual([(t["thread_id"], t["path"], t["line"]) for t in redo["tasks"]], [("T1", "h.py", 1), ("T2", "h.py", 5)])
+        # Back as the agent found it; a file with nothing unfinished keeps its edit.
+        self.assertEqual((r.read("h.py"), r.read("b.py")), (self.LONG, "B\n"))
+        fixed = "ONE\n2\n3\n4\nFIVE\n6\n7\n8\n9\n"
+        r.write("h.py", fixed)
+        # An answer for a thread the pass was not given is not read.
+        res = r.gate(self.first, [{"thread_id": "T1", "done": True}, {"thread_id": "T2", "done": True},
+                                  {"thread_id": "T3", "done": True}])
+        self.assertEqual({a["path"]: base64.b64decode(a["contents"]).decode() for a in res["additions"]},
+                         {"h.py": fixed, "b.py": "B\n"})
+        self.assertEqual({t["thread_id"]: t["status"] for t in res["threads"]},
+                         {"T1": "fixed", "T2": "fixed", "T3": "left", "T4": "fixed"})
+        self.assertEqual(res["threads"][2]["why"], self.DECLINED["why"])
+
+    def test_a_second_pass_that_leaves_one_undoes_the_file_and_says_so_in_plain_words(self):
+        r, _ = self.three()
+        r.write("h.py", self.LONG.replace("1\n", "ONE\n"))
+        res = r.gate(self.first, [{"thread_id": "T1", "done": True}, {"thread_id": "T2", "done": False, "why": "unclear"}])
+        self.assertEqual([a["path"] for a in res["additions"]], ["b.py"])
+        self.assertEqual(r.read("h.py"), self.LONG)
+        self.assertEqual(res["threads"][0]["why"], "the agent fixed it but left another thread on the same file "
+                         "unfinished, so its edits to the file were undone")
+
+    def test_a_second_pass_that_never_answered_leaves_its_threads(self):
+        r, _ = self.three()
+        res = r.gate(self.first, [])
+        self.assertEqual([t["status"] for t in res["threads"]], ["left", "left", "left", "fixed"])
+        self.assertIn("when asked again", res["threads"][0]["why"])
+
+    def test_no_second_pass_without_an_edit_a_finished_and_an_unfinished_thread(self):
+        r = Repo({"a.py": "1\n2\n"})
+        r.plan([node(1, "a.py", 1, "🤖 [should] t1"), node(2, "a.py", 2, "🤖 [should] t2")])
+        done, left = {"thread_id": "T1", "done": True}, {"thread_id": "T2", "done": False, "why": "x"}
+        self.assertEqual(r.second([done, left])["tasks"], [])  # nothing was edited
+        r.write("a.py", "ONE\nTWO\n")
+        self.assertEqual(r.second([done, dict(done, thread_id="T2")])["tasks"], [])
+        self.assertEqual(r.second([dict(left, thread_id="T1"), left])["tasks"], [])
+        self.assertEqual(r.read("a.py"), "ONE\nTWO\n")
+
+    def test_the_file_goes_back_with_its_suggestion_and_the_first_rejection_stays_open(self):
+        r = Repo({"a.py": "1\n2\n3\n4\n"})
+        r.plan([node(1, "a.py", 1, fence("ONE\n")), node(2, "a.py", 3, "🤖 [nit] [easy] t2"),
+                node(3, "a.py", 4, "🤖 [nit] [easy] t3")])
+        r.write("a.py", "ONE\n2\nTHREE\n4\n")
+        first = [{"thread_id": "T2", "done": True}, {"thread_id": "T3", "rejected": True, "why": "already so"}]
+        self.assertEqual(r.second(first)["files"], {"a.py": ["T2"]})
+        self.assertEqual(r.read("a.py"), "ONE\n2\n3\n4\n")
+        r.write("a.py", "ONE\n2\nTHREE\n4\n")
+        res = r.gate(first, [{"thread_id": "T2", "done": True}])
+        self.assertEqual([t["status"] for t in res["threads"]], ["fixed", "fixed", "left"])
+
+    def test_a_left_ask_no_longer_undoes_a_finished_thread(self):
+        r = Repo({"a.py": "1\n", "b.py": "1\n"})
+        r.plan([node(1, "a.py", 1, "🤖 [should] capitalise")], asks=[ask(1, "Restructure it")],
+               files=["a.py", "b.py"], commits=PUSHED)
+        r.write("a.py", "ONE\n")
+        first = [{"thread_id": "T1", "done": True}, {"thread_id": "ask-901", "done": False, "why": "needs judgment"}]
+        self.assertEqual(r.second(first)["files"], {"a.py": ["T1"]})
+        r.write("a.py", "ONE\n")
+        res = r.gate(first, [{"thread_id": "T1", "done": True}])
+        self.assertEqual({t["thread_id"]: t["status"] for t in res["threads"]}, {"T1": "fixed", "ask-901": "left"})
+
+    def test_the_workflow_runs_it_once_after_the_lanes_and_before_the_token(self):
+        wf = (HERE.parents[1] / "workflows" / "claude-review.yml").read_text()
+        order = [wf.index(x) for x in ("id: agent-careful", "name: Gather the lanes' answers", "id: second\n",
+                                         "id: agent-second\n", "id: token\n", '"$SCRIPT" gate')]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(wf.count("id: agent-second\n"), 1)
+
+
+class Land(unittest.TestCase):
+    """The commit carries whole files, so a file the branch or the base
+    changed meanwhile is merged, never written over."""
+    TEN = "".join(f"{i}\n" for i in range(1, 11))
+
+    def fixed(self, **files):
+        r = Repo({"a.txt": self.TEN, "b.txt": "1\n", **files})
+        r.plan([node(1, "a.txt", 1, fence("ONE\n")), node(2, "b.txt", 1, fence("B\n"))])
+        r.gate([])
+        return r
+
+    def landed(self, r, onto):
+        res = r.land(onto)
+        return ({a["path"]: base64.b64decode(a["contents"]).decode() for a in res["additions"]},
+                {t["thread_id"]: t["status"] for t in res["threads"]}, res)
+
+    def test_on_the_head_it_was_made_on_the_fix_lands_as_it_is(self):
+        r = self.fixed()
+        files, st, _ = self.landed(r, "HEAD")
+        self.assertEqual(files, {"a.txt": self.TEN.replace("1\n", "ONE\n", 1), "b.txt": "B\n"})
+        self.assertEqual(st, {"T1": "fixed", "T2": "fixed"})
+
+    def test_a_change_elsewhere_in_the_file_is_kept_beside_the_fix(self):
+        r = self.fixed()
+        files, st, _ = self.landed(r, r.commit({"a.txt": self.TEN.replace("9\n", "NINE\n")}))
+        self.assertEqual(files["a.txt"], "ONE\n2\n3\n4\n5\n6\n7\n8\nNINE\n10\n")
+        self.assertEqual(st, {"T1": "fixed", "T2": "fixed"})
+
+    def test_the_same_lines_a_deletion_or_a_symlink_hold_the_fix_back_as_raced(self):
+        r = self.fixed()
+        for moved, why in (({"a.txt": self.TEN.replace("1\n", "uno\n", 1)}, "same lines"), ({"a.txt": None}, "removed"),
+                           ({"a.txt": self.TEN.replace("1\n", "ONE\n", 1)}, "same change")):
+            files, st, res = self.landed(r, r.commit(moved))
+            self.assertEqual(files, {"b.txt": "B\n"})
+            self.assertEqual(st, {"T1": "raced", "T2": "fixed"})
+            self.assertIn(why, res["threads"][0]["why"])
+        os.unlink(Path(r.root, "a.txt"))
+        os.symlink("b.txt", Path(r.root, "a.txt"))
+        g(r.root, "add", "a.txt")
+        g(r.root, "commit", "-qm", "link", "--", "a.txt")
+        link = g(r.root, "rev-parse", "HEAD").stdout.strip()
+        g(r.root, "reset", "-q", "--soft", "HEAD~1")
+        self.assertEqual(self.landed(r, link)[1]["T1"], "raced")
+
+    def test_a_merge_that_no_longer_parses_is_held_back(self):
+        # Each side alone is valid; together they give one key twice.
+        r = Repo({"a.yml": "a: 1\nb: 2\nc: 3\nd: 4\n"})
+        r.plan([node(1, "a.yml", 4, fence("z: 4\n"))])
+        r.gate([])
+        res = r.land(r.commit({"a.yml": "z: 1\nb: 2\nc: 3\nd: 4\n"}))
+        self.assertEqual((res["additions"], res["threads"][0]["status"]), ([], "raced"))
+        self.assertIn("no longer parses", res["threads"][0]["why"])
+
+    def test_an_ask_that_lost_one_of_its_files_is_raced(self):
+        r = Repo({"a.py": "1\n", "b.py": "1\n"})
+        r.plan([], asks=[ask(1, "Use words")], files=["a.py", "b.py"], commits=PUSHED)
+        r.write("a.py", "ONE\n")
+        r.write("b.py", "ONE\n")
+        r.gate([{"thread_id": "ask-901", "done": True}])
+        _, st, _ = self.landed(r, r.commit({"b.py": "uno\n"}))
+        self.assertEqual(st, {"ask-901": "raced"})
+
+
+class Raced(unittest.TestCase):
+    """A fix that only lost to a moving branch gets a reply that leaves the
+    thread to the next run, whatever the head is by then."""
+
+    def reply(self, r, *args, gate="gate.json"):
+        return r.run("report", "--gate", r.tmp(gate), "--sign", SIGN, *args)
+
+    def after(self, t, *bodies, login="github-actions", kind="Bot", assoc="NONE"):
+        for i, b in enumerate(bodies):
+            t["comments"]["nodes"].append({"databaseId": 950 + i, "url": "u", "body": b, "authorAssociation": assoc,
+                                           "author": {"login": login, "__typename": kind}, "originalCommit": {"oid": HEAD}})
+        t["comments"]["totalCount"] = len(t["comments"]["nodes"])
+        return t
+
+    def raced_reply(self):
+        r = Repo({"a.py": "1\n"})
+        r.plan([node(1, "a.py", 1, fence("A\n"))])
+        r.gate([])
+        rep = self.reply(r, "--raced", "--failure", "the branch moved while the fixer worked")
+        return rep["replies"][0], rep["counts"]
+
+    def test_the_reply_is_no_hand_off_and_the_next_run_takes_the_thread_on_a_new_head(self):
+        reply, counts = self.raced_reply()
+        self.assertEqual((counts["raced"], counts["left"], reply["resolve"]), (1, 0, False))
+        self.assertTrue(reply["body"].startswith("🤖 Not landed yet: the branch moved"), reply["body"])
+        self.assertNotIn("Left for the author", reply["body"])
+        r = Repo({"a.py": "0\n1\n"})
+        # An older head, a fence, and the fixer's own commit on top: still
+        # taken, at the line GitHub gives now, and by an agent.
+        t = dict(self.after(node(1, "a.py", 1, fence("A\n"), commit="b" * 40), reply["body"]), line=2, startLine=None)
+        for message in ("a human commit\n", "fix\n\nClaude-Fixer-Run: 42\n"):
+            (got,) = r.plan([t], head_message=message)
+            self.assertEqual((got["status"], got["lane"], got["end"], got["races"]), ("agent", "easy", 2, 1))
+        self.assertEqual(r.read("a.py"), "0\n1\n")
+        (got,) = r.plan([dict(t, line=None)])
+        self.assertEqual((got["status"], got["end"]), ("agent", None))
+
+    def test_only_the_fixers_own_mark_counts_and_any_real_answer_ends_it(self):
+        reply, _ = self.raced_reply()
+        r = Repo({"a.py": "1\n"})
+        old = lambda: node(1, "a.py", 1, "🤖 [should] x", commit="b" * 40)
+        self.assertEqual(r.plan([self.after(old(), reply["body"], login="stranger", kind="User")]), [])
+        self.assertEqual(r.plan([self.after(old(), reply["body"], login="claude")]), [])
+        self.assertEqual(r.plan([self.after(old(), reply["body"], "🤖 Left for the author: unclear.")]), [])
+        t = self.after(self.after(old(), reply["body"]), "Done in abc.", login="mark-brannan", kind="User", assoc="OWNER")
+        self.assertEqual(r.plan([t]), [])
+
+    def test_the_third_race_is_left_for_the_author(self):
+        reply, _ = self.raced_reply()
+        r = Repo({"a.py": "1\n"})
+        r.plan([dict(self.after(node(1, "a.py", 1, "🤖 [should] x"), reply["body"], reply["body"]), line=1)])
+        r.write("a.py", "ONE\n")
+        r.gate([{"thread_id": "T1", "done": True}])
+        rep = self.reply(r, "--raced", "--failure", "the branch moved while the fixer worked")
+        self.assertTrue(rep["replies"][0]["body"].startswith("🤖 Left for the author: fixed in the runner but not committed, 3 runs"))
+        self.assertNotIn("claude-fixer-retry", rep["replies"][0]["body"])
+
+    def test_a_raced_ask_is_taken_again_after_the_push_that_beat_it(self):
+        r = Repo({"a.py": "1\n"})
+        r.plan([], asks=[ask(1, "Rename x")], files=["a.py"], commits=PUSHED)
+        r.write("a.py", "2\n")
+        r.gate([{"thread_id": "ask-901", "done": True}])
+        body = self.reply(r, "--raced", "--failure", "the branch moved")["replies"][0]["body"]
+        self.assertNotIn("<!-- claude-fixer-ask 901 -->", body)
+        said = {"id": 5, "body": body, "created_at": "2026-12-16T12:30:00Z",
+                "user": {"login": "github-actions[bot]", "type": "Bot"}, "author_association": "NONE"}
+        later = [{"message": "feat: more", "date": "2026-12-16T14:00:00Z"}]
+        r = Repo({"a.py": "1\n"})
+        self.assertEqual(r.plan([], asks=[ask(1, "Rename x")], files=["a.py"], commits=later), [])
+        (got,) = r.plan([], asks=[ask(1, "Rename x"), said], files=["a.py"], commits=later)
+        self.assertEqual((got["thread_id"], got["races"]), ("ask-901", 1))
+
+    def test_another_failure_is_still_left(self):
+        r = Repo({"a.py": "1\n"})
+        r.plan([node(1, "a.py", 1, fence("A\n"))])
+        r.gate([])
+        rep = self.reply(r, "--failure", "createCommitOnBranch failed")
+        self.assertIn("Left for the author: fixed in the runner but not committed: createCommitOnBranch failed", rep["replies"][0]["body"])
+
+
+# gh as the commit step calls it: the branch's head from the pull request, and
+# createCommitOnBranch, which refuses a head that is not the branch's.
+GH_STUB = """#!/usr/bin/env python3
+import json, os, sys
+d = os.environ["STUB"]
+heads = json.load(open(d + "/heads.json"))
+seen = d + "/seen"
+n = int(open(seen).read()) if os.path.exists(seen) else 0
+if "graphql" in sys.argv:
+    got = json.load(open(sys.argv[sys.argv.index("--input") + 1]))["variables"]["input"]
+    open(d + "/tries", "a").write(got["expectedHeadOid"] + "\\n")
+    if got["expectedHeadOid"] != heads[-1] or os.environ.get("ALWAYS_MOVES"):
+        sys.exit("gh: Expected branch to point to \\"x\\" but it did not.")
+    json.dump(got, open(d + "/committed.json", "w"))
+    print(json.dumps({"data": {"createCommitOnBranch": {"commit": {"oid": "c" * 40}}}}))
+else:
+    n = min(n + 1, len(heads) - 1)
+    open(seen, "w").write(str(n))
+    print(heads[n])
+"""
+
+
+class CommitStep(unittest.TestCase):
+    """The workflow's own commit script, run on a checkout that does not hold
+    the branch's new heads; they come from a git server on disk."""
+    TEN = Land.TEN
+
+    def step(self, heads, **env):
+        import yaml
+        wf = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())
+        script = next(s["run"] for s in wf["jobs"]["fixer"]["steps"] if s.get("id") == "commit")
+        d = Path(tempfile.mkdtemp())
+        origin = Repo({"a.txt": self.TEN, "b.txt": "1\n"})
+        first = g(origin.root, "rev-parse", "HEAD").stdout.strip()
+        shas = [first]
+        for files in heads:
+            shas.append(origin.commit(files))
+            g(origin.root, "branch", f"b{len(shas)}", shas[-1])
+        (d / "o").mkdir()
+        subprocess.run(["git", "clone", "-q", "--bare", origin.root, str(d / "o/r")], check=True)
+        work = d / "work"
+        subprocess.run(["git", "init", "-q", str(work)], check=True)
+        subprocess.run(["git", "-C", str(work), "fetch", "-q", "--depth=1", f"file://{d}/o/r", first], check=True)
+        subprocess.run(["git", "-C", str(work), "checkout", "-q", "FETCH_HEAD"], check=True)
+        (work / "a.txt").write_text(self.TEN.replace("1\n", "ONE\n", 1))
+        fix = d / "fix"
+        fix.mkdir()
+        gated = {"threads": [{"thread_id": "T1", "comment_id": 101, "url": "https://x/1", "path": "a.txt", "status": "fixed",
+                              "how": "agent", "lane": "mechanical", "agent": True}], "reverted": [],
+                 "additions": [{"path": "a.txt", "contents": base64.b64encode((work / "a.txt").read_bytes()).decode()}]}
+        (fix / "gate.json").write_text(json.dumps(gated))
+        (fix / "plan.json").write_text("[]")
+        (d / "bin").mkdir()
+        (d / "bin/gh").write_text(GH_STUB)
+        (d / "bin/gh").chmod(0o755)
+        (d / "bin/sleep").write_text("#!/bin/sh\n")
+        (d / "bin/sleep").chmod(0o755)
+        (d / "heads.json").write_text(json.dumps(shas))
+        sha = lambda p: subprocess.run(["sha256sum", str(p)], capture_output=True, text=True).stdout.split()[0]
+        out = d / "output"
+        out.touch()
+        got = subprocess.run(["bash", "-e", "-c", script], cwd=work, capture_output=True, text=True, env={
+            **os.environ, "PATH": f"{d}/bin:{os.environ['PATH']}", "STUB": str(d), "FIXER_DIR": str(fix),
+            "GITHUB_OUTPUT": str(out), "GITHUB_SERVER_URL": f"file://{d}", "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_RUN_ID": "7", "PR": "1", "SCRIPT": str(SCRIPT), "SCRIPT_SHA": sha(SCRIPT),
+            "PLAN_SHA": sha(fix / "plan.json"), "SECOND_SHA": "", "GH_TOKEN": "t", "BRANCH": "b", "TARGET_SHA": first,
+            "AGENT_RAN": "true", "SKIP": "", **env})
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        committed = d / "committed.json"
+        return (dict(ln.split("=", 1) for ln in out.read_text().splitlines()),
+                json.loads(committed.read_text()) if committed.exists() else None,
+                (d / "tries").read_text().splitlines() if (d / "tries").exists() else [],
+                json.loads((fix / "gate.json").read_text()), shas)
+
+    def test_a_branch_that_did_not_move_takes_one_try(self):
+        out, commit, tries, _, shas = self.step([])
+        self.assertEqual((out, tries), ({"sha": "c" * 40}, shas))
+        self.assertIn("Claude-Fixer-Lanes: mechanical", commit["message"]["body"])
+        self.assertIn("Co-Authored-By: Claude Sonnet", commit["message"]["body"])
+
+    def test_a_moved_branch_gets_the_fix_on_its_new_head_with_its_own_change_kept(self):
+        out, commit, tries, _, shas = self.step([{"a.txt": self.TEN.replace("9\n", "NINE\n")}])
+        self.assertEqual(out, {"sha": "c" * 40})
+        self.assertEqual(tries, shas)
+        self.assertEqual(base64.b64decode(commit["fileChanges"]["additions"][0]["contents"]).decode(),
+                         "ONE\n2\n3\n4\n5\n6\n7\n8\nNINE\n10\n")
+
+    def test_the_same_lines_on_the_new_head_commit_nothing_and_are_raced(self):
+        out, commit, _, gate, _ = self.step([{"a.txt": self.TEN.replace("1\n", "uno\n", 1)}])
+        self.assertIsNone(commit)
+        self.assertEqual(out, {"failure": "nothing to commit"})
+        self.assertEqual(gate["threads"][0]["status"], "raced")
+
+    def test_a_branch_that_never_stops_moving_ends_after_three_tries(self):
+        out, commit, tries, gate, shas = self.step(
+            [{"b.txt": f"{i}\n"} for i in range(2, 7)], ALWAYS_MOVES="1")
+        self.assertIsNone(commit)
+        self.assertEqual(tries, shas[:3])
+        self.assertEqual(out["raced"], "true")
+        self.assertEqual(gate["threads"][0]["status"], "fixed")
+
+
 class Report(unittest.TestCase):
     def test_every_thread_gets_one_reply_and_no_commit_means_left(self):
         r = Repo({"a.txt": "1\n", ".github/x.yml": "1\n"})
@@ -1122,7 +1514,7 @@ class Report(unittest.TestCase):
         r.gate([])
         res = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--failure",
                     "the App token cannot write contents", "--sign", SIGN)
-        self.assertEqual(res["counts"], {"fixed": 0, "rejected": 0, "not-taken": 1, "left": 1, "owner": 0})
+        self.assertEqual(res["counts"], {"fixed": 0, "rejected": 0, "not-taken": 1, "raced": 0, "left": 1, "owner": 0})
         self.assertEqual([x["comment_id"] for x in res["replies"]], [101, 102])
         self.assertTrue(all(x["body"].endswith(SIGN) for x in res["replies"]))
         res = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "abc1234", "--sign", SIGN)
@@ -1180,21 +1572,13 @@ class Reject(unittest.TestCase):
         self.assertFalse(any(x["resolve"] for x in rep["replies"]))
 
     def test_a_rejection_on_a_file_a_suggestion_changed_is_left_open(self):
-        # The agent saw the file with T1's suggestion applied; the base moved
-        # the file, so the gate drops that suggestion, and the rejection rests
-        # on a file that is not committed. Without the move it is left too:
-        # the commit may yet fail.
-        for moved in ("a.txt\n", ""):
-            r = Repo({"a.txt": "1\n2\n3\n"})
-            r.plan([node(1, "a.txt", 3, fence("THREE\n")), node(2, "a.txt", 1, "🤖 [nit] [easy] say three")])
-            Path(r.tmp("agent.json")).write_text(json.dumps(
-                [{"thread_id": "T2", "rejected": True, "why": "line 3 already says THREE"}]))
-            Path(r.tmp("moved.txt")).write_text(moved)
-            res = r.run("gate", "--plan", r.tmp("plan.json"), "--agent", r.tmp("agent.json"),
-                        "--root", r.root, "--moved", r.tmp("moved.txt"))
-            st = {t["thread_id"]: t["status"] for t in res["threads"]}
-            self.assertEqual(st["T2"], "left", moved)
-            self.assertIn("suggestion applied", res["threads"][1]["why"])
+        # The agent saw the file with T1's suggestion applied, and the commit
+        # that carries the suggestion may yet fail.
+        r = Repo({"a.txt": "1\n2\n3\n"})
+        r.plan([node(1, "a.txt", 3, fence("THREE\n")), node(2, "a.txt", 1, "🤖 [nit] [easy] say three")])
+        res = r.gate([{"thread_id": "T2", "rejected": True, "why": "line 3 already says THREE"}])
+        self.assertEqual(res["threads"][1]["status"], "left")
+        self.assertIn("suggestion applied", res["threads"][1]["why"])
 
     def test_the_agents_rejection_with_a_reason_and_no_edit_is_resolved(self):
         r = Repo({"a.txt": "1\n", "b.txt": "1\n"})
