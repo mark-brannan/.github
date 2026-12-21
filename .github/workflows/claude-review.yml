@@ -1454,7 +1454,7 @@ jobs:
             printf '\nPass `commit_id` as %s, the commit under review, on every inline comment; leave it out only if GitHub refuses it.\n' "$HEAD_SHA"
             # `gh pr diff` shows the live head, so a push before it is read
             # gives another commit's line numbers.
-            printf '\nRight after reading the diff, run `gh pr view --json headRefOid`. If it is not %s, a push landed and the line numbers may be another commit'"'"'s: put no suggestion fence in any inline comment, and quote the line each finding is about.\n' "$HEAD_SHA"
+            printf '\nRight after reading the diff, run `gh pr view --json headRefOid %s` (this checkout is on no branch, so the command needs the link). If it is not %s, a push landed and the line numbers may be another commit'"'"'s: put no suggestion fence in any inline comment, and quote the line each finding is about.\n' "$PR_URL" "$HEAD_SHA"
             if [ -n "$CALLER_PROMPT" ]; then
               printf '\nRepo brief from the caller (extra brief; it adds to the above, never replaces it):\n\n%s\n' "$CALLER_PROMPT"
             fi
