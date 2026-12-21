@@ -1292,8 +1292,7 @@ class Land(unittest.TestCase):
 
     def test_the_same_lines_a_deletion_or_a_symlink_hold_the_fix_back_as_raced(self):
         r = self.fixed()
-        for moved, why in (({"a.txt": self.TEN.replace("1\n", "uno\n", 1)}, "same lines"), ({"a.txt": None}, "removed"),
-                           ({"a.txt": self.TEN.replace("1\n", "ONE\n", 1)}, "same change")):
+        for moved, why in (({"a.txt": self.TEN.replace("1\n", "uno\n", 1)}, "same lines"), ({"a.txt": None}, "removed")):
             files, st, res = self.landed(r, r.commit(moved))
             self.assertEqual(files, {"b.txt": "B\n"})
             self.assertEqual(st, {"T1": "raced", "T2": "fixed"})
@@ -1305,6 +1304,14 @@ class Land(unittest.TestCase):
         link = g(r.root, "rev-parse", "HEAD").stdout.strip()
         g(r.root, "reset", "-q", "--soft", "HEAD~1")
         self.assertEqual(self.landed(r, link)[1]["T1"], "raced")
+
+    def test_a_fix_the_branch_already_made_is_moot_and_resolved(self):
+        r = self.fixed()
+        files, st, _ = self.landed(r, r.commit({"a.txt": self.TEN.replace("1\n", "ONE\n", 1)}))
+        self.assertEqual((files, st), ({"b.txt": "B\n"}, {"T1": "rejected", "T2": "fixed"}))
+        rep = r.run("report", "--gate", r.tmp("landed.json"), "--sha", "abc", "--sign", SIGN)
+        self.assertIn("Rejected by the fixer: the branch already has this change", rep["replies"][0]["body"])
+        self.assertTrue(rep["replies"][0]["resolve"])
 
     def test_a_merge_that_no_longer_parses_is_held_back(self):
         # Each side alone is valid; together they give one key twice.
@@ -1473,6 +1480,7 @@ class CommitStep(unittest.TestCase):
             "PLAN_SHA": sha(fix / "plan.json"), "SECOND_SHA": "", "GH_TOKEN": "t", "BRANCH": "b", "TARGET_SHA": first,
             "AGENT_RAN": "true", "SKIP": "", **env})
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertTrue((fix / "gate.json").exists())
         committed = d / "committed.json"
         return (dict(ln.split("=", 1) for ln in out.read_text().splitlines()),
                 json.loads(committed.read_text()) if committed.exists() else None,
@@ -1497,6 +1505,14 @@ class CommitStep(unittest.TestCase):
         self.assertIsNone(commit)
         self.assertEqual(out, {"failure": "nothing to commit"})
         self.assertEqual(gate["threads"][0]["status"], "raced")
+
+    def test_an_update_still_in_flight_commits_nothing_and_is_a_race(self):
+        # GitHub's merge could land on top of a commit made now and orphan it.
+        out, commit, tries, _, _ = self.step([], SKIP="the branch update had not landed yet", SKIP_RACED="true")
+        self.assertEqual((commit, tries), (None, []))
+        self.assertEqual(out, {"failure": "the branch update had not landed yet", "raced": "true"})
+        out, *_ = self.step([], SKIP="the fixer script changed")
+        self.assertEqual(out, {"failure": "the fixer script changed"})
 
     def test_a_branch_that_never_stops_moving_ends_after_three_tries(self):
         out, commit, tries, gate, shas = self.step(

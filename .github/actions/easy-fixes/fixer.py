@@ -42,7 +42,8 @@ invalid, gives its reason, made no edit to the file, and saw the file as the
 head has it (no suggestion applied to it in this run); the reply says
 rejected and why, and the thread is resolved, so the rejection is on the
 record like a fix. A body edit whose new text the body already has, and whose
-old text it no longer has, is moot the same way. `raced`: the fix was made but
+old text it no longer has, is moot the same way; so is a fix the branch turns
+out to hold already when it is about to be committed. `raced`: the fix was made but
 the branch moved under it on every try, or moved on the same lines; the reply
 says so and carries RETRY_MARK, which leaves the thread to the next fixer run
 on any later head, MAX_RACES times before it is `left`. `left` and `not-taken`: a reply says why, and the
@@ -960,6 +961,9 @@ def blob_at(root, rev, path):
     return (out.split()[0], out.split()[2]) if out else None
 
 
+ALREADY = "the branch already has this change, pushed while the fixer worked"
+
+
 def carry(root, path, fixed, onto):
     """The file to commit on `onto` so that it holds the fix and everything
     `onto` has: (bytes, None), or (None, why). `fixed` was edited from the
@@ -980,7 +984,7 @@ def carry(root, path, fixed, onto):
     if got.returncode:
         return None, "the branch changed the same lines meanwhile"
     if got.stdout == theirs:
-        return None, "the branch made the same change meanwhile"
+        return None, ALREADY
     text, before = (b.decode("utf-8", errors="replace") for b in (got.stdout, theirs))
     if parse_problem(path, text) and not parse_problem(path, before):
         return None, "with the branch's new changes and the fix together the file no longer parses"
@@ -989,7 +993,8 @@ def carry(root, path, fixed, onto):
 
 def land(doc, root, onto):
     """The gate's result carried onto the commit `onto` (see carry). A thread
-    whose file cannot be is `raced`; an ask is when any of its files is."""
+    whose file cannot be is `raced`; an ask is when any of its files is. One
+    whose fix the branch already holds is moot: `rejected`."""
     additions, lost = [], {}
     for a in doc["additions"]:
         data, why = carry(root, a["path"], base64.b64decode(a["contents"]), onto)
@@ -999,9 +1004,14 @@ def land(doc, root, onto):
             additions.append({"path": a["path"], "contents": base64.b64encode(data).decode()})
     threads = [dict(t) for t in doc["threads"]]
     for t in threads:
-        hit = [p for p in ([t.get("path")] if not t.get("ask") else t.get("paths") or []) if p in lost]
-        if t.get("status") == "fixed" and hit:
+        own = (t.get("paths") or []) if t.get("ask") else [t.get("path")]
+        hit = [p for p in own if p in lost and lost[p] != ALREADY]
+        if t.get("status") != "fixed":
+            continue
+        if hit:
             t.update(status="raced", why=f"{lost[hit[0]]} ({hit[0]})")
+        elif any(p in lost for p in own) and not any(a["path"] in own for a in additions):
+            t.update(status="rejected", why=ALREADY)
     return {**doc, "threads": threads, "additions": additions,
             "reverted": doc["reverted"] + [{"path": p, "why": w} for p, w in lost.items()]}
 

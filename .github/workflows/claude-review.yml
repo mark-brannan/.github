@@ -3269,8 +3269,9 @@ jobs:
       # when the gate would commit something: a merge with no fix behind it
       # would only start another review. The commit step reads this gate.json
       # and carries its files onto whatever head the branch then has. The API
-      # answers 202 and merges later, so wait for the head to move; one that
-      # lands later still is a moved branch to the commit step.
+      # answers 202 and merges later, so wait for the head to move. While that
+      # merge is in flight nothing is committed, since it could land over the
+      # commit; the fixes wait for the next run, which its push starts.
       - if: "!cancelled() && steps.plan.outcome == 'success' && steps.plan.outputs.threads > 0"
         name: Gate the fixes and update the branch if it is behind
         id: update
@@ -3331,7 +3332,9 @@ jobs:
                 sleep 2
               done
               if [ "$new" = "$HEAD_SHA" ]; then
-                echo "::warning::update-branch did not land in time; the commit step takes the head it finds"
+                echo "::warning::update-branch did not land in time; nothing committed"
+                echo "skip=the branch update was accepted but had not landed yet" >> "$GITHUB_OUTPUT"
+                echo "skip-raced=true" >> "$GITHUB_OUTPUT"
               else
                 echo "head=$new" >> "$GITHUB_OUTPUT"
                 echo "note=Branch brought up to date with $base before the fix." >> "$GITHUB_OUTPUT"
@@ -3365,10 +3368,12 @@ jobs:
           TARGET_SHA: ${{ steps.update.outputs.head || steps.target.outputs.head-sha || github.event.pull_request.head.sha }}
           AGENT_RAN: ${{ steps.agent.outputs.execution_file != '' || steps.agent-mechanical.outputs.execution_file != '' || steps.agent-careful.outputs.execution_file != '' || steps.agent-second.outputs.execution_file != '' }}
           SKIP: ${{ steps.update.outputs.skip }}
+          SKIP_RACED: ${{ steps.update.outputs.skip-raced }}
         run: |
           set -euo pipefail
           if [ -n "$SKIP" ]; then
             echo "failure=$SKIP" >> "$GITHUB_OUTPUT"
+            [ -z "${SKIP_RACED:-}" ] || echo "raced=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! { printf '%s  %s\n%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" "$PLAN_SHA" "$FIXER_DIR/plan.json"
