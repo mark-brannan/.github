@@ -227,3 +227,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261221t212152z
 - A fix lost to a moving branch gets its own reply opening, 'Not landed yet', with a hidden mark, rather than a marked 'Left for the author'. Undo: change the one string in fixer.py's report ([#174](https://github.com/mark-brannan/.github/pull/174))
+
+### 20261221t212156z
+- A fixer commit lost only to a moving branch warns rather than turning the check red, and the fixer job's limit is 20 minutes, past its agent steps' limits together. Undo: exit 1 at the end of the commit step, and timeout-minutes back to 15 ([#174](https://github.com/mark-brannan/.github/pull/174))
