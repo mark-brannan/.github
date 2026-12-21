@@ -9,7 +9,8 @@ where the tests reach it.
           suggestion fences applied to the checkout and
           the agent's line numbers moved past them; a suggestion that
           reads as a rewrite of other lines than its thread's (misplaced)
-          is not applied but goes to its lane's agent, with no line; a body-old/body-new
+          is not applied but goes to its lane's agent, its line marked in
+          doubt; a body-old/body-new
           fence pair replaced in the pull request's body text; on a head
           the fixer itself committed, a person's threads only; and the
           pull request's top-level comments that ask for a change (asks,
@@ -251,7 +252,10 @@ def apply_body(threads, text):
         # An addition is written as its anchor line, then that line and more, so
         # the old text is still there once the author has made the edit.
         kept = old != to and whole_lines(re.escape(old)).search(to)
-        if (n == 0 or kept) and to.strip() and len(whole_lines(re.escape(to)).findall(before)) == 1:
+        # A deletion is the reverse, so its new text was always there: with the
+        # old text gone, the line may have been dropped or only reworded.
+        cut = old != to and whole_lines(re.escape(to)).search(old)
+        if (kept or n == 0 and not cut) and to.strip() and len(whole_lines(re.escape(to)).findall(before)) == 1:
             t.update(status="rejected", why="the pull request's body already has the body-new text"
                      + ("" if kept else ", and no longer the body-old text"))
         elif n != 1:
@@ -640,14 +644,18 @@ def replace_lines(path, text, threads, check_each=False):
 # text (difflib's ratio) and nearer to it than its own by NEARER. Set on 336
 # past suggestions: these flag 20, and each of those did sit on the wrong lines.
 CLOSE, NEARER = 0.6, 0.2
+# The comparison's time grows with the square of the text, so a suggestion of
+# more characters than this is not checked.
+LONGEST = 400
 
 
 def misplaced(root, path, start, end, new):
     """Whether a suggestion's text reads as a rewrite of other lines of the
     file than the ones its thread names. A reviewer can miscount, and a
     comment posted after a push is pinned to the new head with the old head's
-    line number; nothing in the thread says so. An empty suggestion, and one
-    that keeps every line it replaces, is taken at its word. Indentation is
+    line number; nothing in the thread says so. An empty suggestion, one
+    longer than LONGEST, and one that keeps every line it replaces are taken
+    at their word. Indentation is
     not compared: it makes short lines look alike."""
     try:
         lines = [ln.strip() for ln in (Path(root) / path).read_bytes().decode("utf-8").splitlines()]
@@ -656,6 +664,8 @@ def misplaced(root, path, start, end, new):
     if not new.strip() or not start or not 1 <= start <= end <= len(lines):
         return False
     text = [ln.strip() for ln in new.splitlines()]
+    if len("\n".join(text)) > LONGEST:
+        return False
     if all(ln in text for ln in lines[start - 1:end]):
         return False
     match = difflib.SequenceMatcher(None, autojunk=False)
@@ -745,7 +755,7 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
         if (scripted and len(fences) == 1 and path and not problem and t["end"] and t["side"] == "RIGHT"
                 and misplaced(root, path, t["start"], t["end"], fences[0])):
             scripted = False
-            t.update(start=None, end=None)
+            t["line_in_doubt"] = True
         if t["lane"] == "owner":
             t.update(status="owner", why="it asks for a decision, which is the owner's")
         elif isinstance(edit, str):
@@ -812,6 +822,9 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
         t.pop("suggestion", None)
         if t.get("status") == "agent":
             why = shift(t, replaced.get(t["path"], []))
+            if why and t.get("line_in_doubt"):
+                t.update(start=None, end=None)  # those lines are gone, and may never have been the ones meant
+                why = None
             if why:
                 t.update(status="left", why=why)
             else:
@@ -899,7 +912,8 @@ def second(threads, agent, root):
                                               "paths": [], "finding": t["body"]})["paths"].append(t["path"])
         else:
             tasks[t["thread_id"]] = {"thread_id": t["thread_id"], "path": t["path"], "line": t["end"],
-                                     "finding": t["body"]}
+                                     "finding": t["body"],
+                                     **({"line_in_doubt": True} if t.get("line_in_doubt") else {})}
     top = max((LANES.index(t["lane"]) for t in again), default=0)
     return {"files": files, "lane": LANES[top], "tasks": list(tasks.values())}
 
@@ -988,7 +1002,8 @@ def gate(threads, agent, root, redo=None, second_agent=()):
                 t.update(status="left", why=plain(a.get("why")) or "the agent did not take it")
             elif t["path"] in undone:
                 t.update(status="left", why=undone[t["path"]])
-            elif t["path"] in kept:
+            elif t["path"] in kept and not (t.get("ask") and t.get("base") == digest(root, t["path"])):
+                # An ask spans files; one only a suggestion changed is not its fix.
                 t.update(status="fixed", how="agent")
             else:
                 why = reverted.get(t["path"])
@@ -1038,7 +1053,7 @@ def carry(root, path, fixed, onto):
 
 def land(doc, root, onto):
     """The gate's result carried onto the commit `onto` (see carry). A thread
-    whose file cannot be is `raced`; an ask is when any of its files is. One
+    whose file cannot be is `raced`; an ask is when any file it changed is. One
     whose fix the branch already holds is moot: `rejected`."""
     additions, lost = [], {}
     for a in doc["additions"]:
@@ -1049,7 +1064,7 @@ def land(doc, root, onto):
             additions.append({"path": a["path"], "contents": base64.b64encode(data).decode()})
     threads = [dict(t) for t in doc["threads"]]
     for t in threads:
-        own = (t.get("paths") or []) if t.get("ask") else [t.get("path")]
+        own = (t.get("fixed_paths") or []) if t.get("ask") else [t.get("path")]
         hit = [p for p in own if p in lost and lost[p] != ALREADY]
         if t.get("status") != "fixed":
             continue
@@ -1064,7 +1079,8 @@ def land(doc, root, onto):
 def collapse(threads):
     """Each ask's per-file entries joined back into one, in place of the
     first: fixed when any file was, rejected when every one was, else the
-    first other outcome. Its files are listed in `paths`."""
+    first other outcome. Its files are listed in `paths`, those of them it
+    changed in `fixed_paths`."""
     out, parts = [], {}
     for t in threads:
         if not t.get("ask"):
@@ -1083,6 +1099,8 @@ def collapse(threads):
         one = {k: v for k, v in ps[0].items() if k not in ("base", "base_contents", "why", "how")}
         one["path"] = None
         one["paths"] = sorted({p["path"] for p in ps if p.get("path")} | {q for p in ps for q in p.get("paths") or []})
+        one["fixed_paths"] = sorted({p["path"] for p in ps if p.get("path") and p["status"] == "fixed"}
+                                    | {q for p in ps for q in p.get("fixed_paths") or []})
         fixed = next((p for p in ps if p["status"] == "fixed"), None)
         if fixed:
             one.update(status="fixed", how=fixed.get("how"))

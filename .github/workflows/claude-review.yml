@@ -2596,7 +2596,11 @@ jobs:
           person; leaving is always safe.
         Edit no other file; you cannot. A finding whose line is null has no
         line number to trust: find the place by its text, and leave the
-        finding if you cannot tell which place it means.
+        finding if you cannot tell which place it means. One marked
+        `line_in_doubt` has a suggestion whose text reads closer to other
+        lines of the file than to its own. The line may be wrong, or right
+        with a neighbour that looks alike: decide between them by what the
+        finding says, never by likeness alone, and leave it if you cannot.
 
         A finding with `scope` and `paths` in place of a path and line is
         a person's comment on the whole pull request: do what it asks, in
@@ -2968,7 +2972,8 @@ jobs:
           for lane in easy mechanical careful; do
             jq --arg l "$lane" '[.[] | select(.status == "agent" and .lane == $l)] | group_by(.thread_id)
               | map(if .[0].ask then {thread_id: .[0].thread_id, scope: "the whole pull request", paths: map(.path), finding: .[0].body}
-                    else .[0] | {thread_id, path, line: .end, finding: .body} end)' \
+                    else .[0] | {thread_id, path, line: .end, finding: .body}
+                      + (if .line_in_doubt then {line_in_doubt: true} else {} end) end)' \
               "$FIXER_DIR/plan.json" > "$FIXER_DIR/tasks-$lane.json"
             echo '[]' > "$FIXER_DIR/agent-$lane.json"
             n=$(jq length "$FIXER_DIR/tasks-$lane.json")

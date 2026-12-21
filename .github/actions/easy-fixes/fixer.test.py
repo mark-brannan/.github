@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -330,7 +331,8 @@ class Parses(unittest.TestCase):
     def test_one_anchored_three_lines_low_is_not_applied_there_but_given_to_an_agent(self):
         r = Repo({self.WF: NODE_WORKFLOW})
         (t,) = r.plan([node(1, self.WF, 16, fence(LOOKUP), start=14)])
-        self.assertEqual((r.read(self.WF), t["status"], t["end"]), (NODE_WORKFLOW, "agent", None))
+        self.assertEqual((r.read(self.WF), t["status"], t["end"]), (NODE_WORKFLOW, "agent", 16))
+        self.assertTrue(t["line_in_doubt"])
 
     def test_the_same_suggestion_on_its_own_lines_is_applied(self):
         r = Repo({self.WF: NODE_WORKFLOW})
@@ -1108,6 +1110,17 @@ class Body(unittest.TestCase):
         self.assertEqual(t["status"], "body")
         self.assertEqual(r.new_body().count("- took X"), 1)
 
+    def test_a_deletion_whose_line_is_gone_or_reworded_is_left(self):
+        r = Repo({"a.txt": "1\n"})
+        cut = body_fix("## Pencil:\n- the limit goes to 20", "## Pencil:")
+        head = body_fix("- stale claim\n\nHead: 9999999", "Head: 9999999")
+        for fix, body in ((cut, "## Pencil:\n- the limit goes to 25\n"), (cut, "## Pencil:\n"),
+                          (head, "- stale claim, reworded\n\nHead: 1111111\n")):
+            (t,) = r.plan([node(1, "a.txt", 1, fix)], pr_body=body)
+            self.assertEqual((t["status"], r.new_body()), ("left", None))
+        (t,) = r.plan([node(1, "a.txt", 1, cut)], pr_body="## Pencil:\n- the limit goes to 20\n")
+        self.assertEqual((t["status"], r.new_body()), ("body", "## Pencil:\n"))
+
     def test_new_text_the_body_already_has_is_moot_and_resolved(self):
         # The author rewrote the line between the review's read and the plan.
         r = Repo({"a.txt": "1\n"})
@@ -1212,7 +1225,27 @@ class Misplaced(unittest.TestCase):
     def test_a_stale_line_number_does_not_overwrite_the_line_now_there(self):
         r, (t,) = self.plan(self.MOVED, node(1, "a.py", 5, fence(self.FILTER)))
         self.assertEqual(r.read("a.py"), self.MOVED)
-        self.assertEqual((t["status"], t["lane"], t["start"], t["end"]), ("agent", "easy", None, None))
+        self.assertEqual((t["status"], t["lane"], t["start"], t["end"]), ("agent", "easy", 5, 5))
+        self.assertTrue(t["line_in_doubt"])
+
+    def test_one_on_its_own_line_that_resembles_a_neighbour_keeps_its_line_for_the_agent(self):
+        text = "import json\nimport sys\nfrom pathlib import Path\n"
+        r, (t,) = self.plan(text, node(1, "a.py", 2, fence("from pathlib import PurePath\n")))
+        self.assertEqual((r.read("a.py"), t["status"], t["end"], t["line_in_doubt"]), (text, "agent", 2, True))
+
+    def test_a_long_one_is_taken_at_its_word_so_the_check_stays_quick(self):
+        text = "".join(f"line {i} of a long file, unlike the rest of it {i * 7919}\n" for i in range(4000))
+        start = time.monotonic()
+        for size, status in ((6, "fixed"), (60, "fixed")):
+            new = "".join(f"zq{i} {i * 31337} kwx vjy\n" for i in range(size))
+            _, (t,) = self.plan(text, node(1, "a.txt", 100 + size, fence(new), start=101), path="a.txt")
+            self.assertEqual(t["status"], status)
+        self.assertLess(time.monotonic() - start, 20)
+
+    def test_the_agent_is_told_the_line_is_in_doubt(self):
+        wf = (HERE.parents[1] / "workflows" / "claude-review.yml").read_text()
+        self.assertIn("if .line_in_doubt then {line_in_doubt: true}", wf)
+        self.assertIn("`line_in_doubt` has a suggestion", wf)
 
     def test_the_line_it_was_written_against_takes_it(self):
         r, (t,) = self.plan(self.MOVED, node(1, "a.py", 7, fence(self.FILTER)))
@@ -1387,6 +1420,21 @@ class Land(unittest.TestCase):
         rep = r.run("report", "--gate", r.tmp("landed.json"), "--sha", "abc", "--sign", SIGN)
         self.assertIn("Rejected by the fixer: the branch already has this change", rep["replies"][0]["body"])
         self.assertTrue(rep["replies"][0]["resolve"])
+
+    def test_an_ask_is_not_held_back_by_a_file_it_did_not_change(self):
+        moved = {"a.txt": self.TEN.replace("1\n", "uno\n", 1)}
+        for also, status in ((False, "fixed"), (True, "raced")):
+            r = Repo({"a.txt": self.TEN, "b.txt": "1\n"})
+            plan = r.plan([node(1, "a.txt", 1, fence("ONE\n"))], asks=[ask(1, "Say B in b.txt.")],
+                          files=["a.txt", "b.txt"], commits=PUSHED)
+            (asked,) = {t["thread_id"] for t in plan if t.get("ask")}
+            onto = r.commit(moved)
+            r.write("b.txt", "B\n")
+            if also:
+                r.write("a.txt", r.read("a.txt").replace("2\n", "TWO\n"))
+            r.gate([{"thread_id": asked, "done": True}])
+            files, st, _ = self.landed(r, onto)
+            self.assertEqual((files, st), ({"b.txt": "B\n"}, {"T1": "raced", asked: status}))
 
     def test_a_merge_that_no_longer_parses_is_held_back(self):
         # Each side alone is valid; together they give one key twice.
