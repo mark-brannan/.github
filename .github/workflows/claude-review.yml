@@ -3269,8 +3269,9 @@ jobs:
       # when the gate would commit something: a merge with no fix behind it
       # would only start another review. The commit step reads this gate.json
       # and carries its files onto whatever head the branch then has. The API
-      # answers 202 and merges later, so wait for the head to move; one that
-      # lands later still is a moved branch to the commit step.
+      # answers 202 and merges later, so wait for the head to move; if it has
+      # not moved by then, skip rather than commit on a head the merge may
+      # still move past the fix.
       - if: "!cancelled() && steps.plan.outcome == 'success' && steps.plan.outputs.threads > 0"
         name: Gate the fixes and update the branch if it is behind
         id: update
@@ -3331,7 +3332,8 @@ jobs:
                 sleep 2
               done
               if [ "$new" = "$HEAD_SHA" ]; then
-                echo "::warning::update-branch did not land in time; the commit step takes the head it finds"
+                echo "skip=the branch update had not landed after 30 s; the fix is not committed on a head that may still move" >> "$GITHUB_OUTPUT"
+                echo "::warning::update-branch did not land in time; nothing committed"
               else
                 echo "head=$new" >> "$GITHUB_OUTPUT"
                 echo "note=Branch brought up to date with $base before the fix." >> "$GITHUB_OUTPUT"

@@ -990,18 +990,23 @@ def carry(root, path, fixed, onto):
 def land(doc, root, onto):
     """The gate's result carried onto the commit `onto` (see carry). A thread
     whose file cannot be is `raced`; an ask is when any of its files is."""
-    additions, lost = [], {}
+    additions, lost, moot = [], {}, set()
     for a in doc["additions"]:
         data, why = carry(root, a["path"], base64.b64decode(a["contents"]), onto)
-        if why:
+        if why == "the branch made the same change meanwhile":
+            moot.add(a["path"])
+        elif why:
             lost[a["path"]] = why
         else:
             additions.append({"path": a["path"], "contents": base64.b64encode(data).decode()})
     threads = [dict(t) for t in doc["threads"]]
     for t in threads:
-        hit = [p for p in ([t.get("path")] if not t.get("ask") else t.get("paths") or []) if p in lost]
+        ps = [t.get("path")] if not t.get("ask") else t.get("paths") or []
+        hit = [p for p in ps if p in lost]
         if t.get("status") == "fixed" and hit:
             t.update(status="raced", why=f"{lost[hit[0]]} ({hit[0]})")
+        elif t.get("status") == "fixed" and ps and all(p in moot for p in ps):
+            t.update(status="rejected", why="the branch already has this change")
     return {**doc, "threads": threads, "additions": additions,
             "reverted": doc["reverted"] + [{"path": p, "why": w} for p, w in lost.items()]}
 
