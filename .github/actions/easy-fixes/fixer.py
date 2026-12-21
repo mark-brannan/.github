@@ -213,21 +213,21 @@ def whole_lines(text):
 
 
 def find_old(body, old, to):
-    """Where a body edit's old text is in the body: (pattern, the new text,
-    how many times). When it is not there word for word, two differences are
+    """Where a body edit's old text is in the body: (pattern, the old text,
+    the new text, how many times). When it is not there word for word, two differences are
     allowed for: a backslash the body has before a backtick, which the
     reviewer read rendered; and, where the pair only uses the `Head:` line as
     its anchor, the sha there, which every push moves (the body's is kept)."""
     pat = whole_lines(re.escape(old))
     n = len(pat.findall(body))
     if n:
-        return pat, to, n
+        return pat, old, to, n
     heads = [HEAD_LINE.findall(x) for x in (old, to, body)]
     if all(len(h) == 1 for h in heads) and heads[0] == heads[1]:
         was, now = heads[0][0], heads[2][0]
         old, to = (HEAD_LINE.sub(lambda m: m.group(0).replace(was, now), x) for x in (old, to))
     pat = whole_lines(re.escape(old).replace("`", r"\\?`"))
-    return pat, to, len(pat.findall(body))
+    return pat, old, to, len(pat.findall(body))
 
 
 def apply_body(threads, text):
@@ -247,9 +247,13 @@ def apply_body(threads, text):
         if new is None:
             t.update(status="left", why="the pull request's body could not be read")
             continue
-        pat, to, n = find_old(new, old, to)
-        if to.strip() and (n == 0 or old in to) and len(whole_lines(re.escape(to)).findall(before)) == 1:
-            t.update(status="rejected", why="the pull request's body already has the body-new text")
+        pat, old, to, n = find_old(new, old, to)
+        # An addition is written as its anchor line, then that line and more, so
+        # the old text is still there once the author has made the edit.
+        kept = old != to and whole_lines(re.escape(old)).search(to)
+        if (n == 0 or kept) and to.strip() and len(whole_lines(re.escape(to)).findall(before)) == 1:
+            t.update(status="rejected", why="the pull request's body already has the body-new text"
+                     + ("" if kept else ", and no longer the body-old text"))
         elif n != 1:
             t.update(status="left", why="the body-old text is not in the pull request's body as whole lines" if n == 0
                      else f"the body-old text is in the pull request's body {n} times, not once")

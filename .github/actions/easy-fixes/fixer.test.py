@@ -1094,6 +1094,20 @@ class Body(unittest.TestCase):
         plan = r.plan([node(1, "a.txt", 1, body_fix("Head: 1111111", "Head: 2222222"))])
         self.assertEqual(plan[0]["status"], "left")
 
+    def test_an_addition_the_body_already_has_is_not_made_twice(self):
+        # Its anchor line is still there after the author has made the edit.
+        r = Repo({"a.txt": "1\n"})
+        add = body_fix("## Pencil: none", "## Pencil: none\n\n- took X")
+        (t,) = r.plan([node(1, "a.txt", 1, add)], pr_body=self.BODY + "\n- took X\n")
+        self.assertEqual((t["status"], r.new_body()), ("rejected", None))
+        # Anchored on a Head: line that a push has moved since the review.
+        head = body_fix("Head: 9999999", "Head: 9999999\n\n## Pencil: none")
+        (t,) = r.plan([node(1, "a.txt", 1, head)], pr_body=self.BODY)
+        self.assertEqual((t["status"], r.new_body()), ("rejected", None))
+        (t,) = r.plan([node(1, "a.txt", 1, add)], pr_body=self.BODY)
+        self.assertEqual(t["status"], "body")
+        self.assertEqual(r.new_body().count("- took X"), 1)
+
     def test_new_text_the_body_already_has_is_moot_and_resolved(self):
         # The author rewrote the line between the review's read and the plan.
         r = Repo({"a.txt": "1\n"})
