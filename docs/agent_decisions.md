@@ -230,3 +230,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261221t212156z
 - A fixer commit lost only to a moving branch warns rather than turning the check red, and the fixer job's limit is 20 minutes, past its agent steps' limits together. Undo: exit 1 at the end of the commit step, and timeout-minutes back to 15 ([#174](https://github.com/mark-brannan/.github/pull/174))
+
+### 20261221t213312z
+- A suggestion whose text rewrites other lines than its thread's goes to its lane's agent instead of being applied by script or left Undo: the misplaced branch in fixer.py plan ([#175](https://github.com/mark-brannan/.github/pull/175))
