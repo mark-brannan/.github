@@ -7,18 +7,28 @@ where the tests reach it.
   plan    the review threads (GraphQL nodes) -> this head's open, unanswered
           threads from a trusted source, each routed to a lane (below),
           suggestion fences applied to the checkout and
-          the agent's line numbers moved past them; a body-old/body-new
+          the agent's line numbers moved past them; a suggestion that
+          reads as a rewrite of other lines than its thread's (misplaced)
+          is not applied but goes to its lane's agent, with no line; a body-old/body-new
           fence pair replaced in the pull request's body text; on a head
           the fixer itself committed, a person's threads only; and the
           pull request's top-level comments that ask for a change (asks,
           below)
-  gate    after the agent: every changed tracked path named by a
-          taken thread is kept (unless the base branch changed it since the
-          review), every other one reverted; a file the agent
-          edited while leaving one of its threads unfinished goes back to how
+  second  after the lanes' agents: each file an agent edited, finishing some
+          of its threads and not others, goes back to how the agent found it,
+          and the finished threads become the tasks of one more agent pass
+  gate    after the agents: every changed tracked path named by a
+          taken thread is kept, every other one reverted; a file the agent
+          edited while leaving one of its threads unfinished (after the
+          second pass, one of that pass's) goes back to how
           the agent found it, suggestion fixes and all; the kept
           files become
           createCommitOnBranch additions
+  land    before each try at the commit: the gate's files carried onto the
+          head the commit will sit on. A file that head changed since the
+          checkout is merged three ways, so its change stays; where the two
+          touch the same lines the fix is held back and its threads are
+          `raced`
   report  the commit's sha (or why there is none) -> one reply per thread,
           which threads to resolve (the fixed and the rejected ones) and the
           roll-up for the job summary
@@ -28,14 +38,18 @@ where the tests reach it.
           embedded scripts do not (parse_problem); plan refuses a suggestion
           by the same check
 
-A thread ends one of four ways. `fixed`: the change is committed, and the
+A thread ends one of five ways. `fixed`: the change is committed, and the
 thread is resolved. `rejected`: the agent is sure the finding is moot or
 invalid, gives its reason, made no edit to the file, and saw the file as the
 head has it (no suggestion applied to it in this run); the reply says
 rejected and why, and the thread is resolved, so the rejection is on the
-record like a fix. `left` and `not-taken`: a reply says why, and the
-thread stays open. `owner`: no reply, and the thread stays open; its
-[decide] tag already says whose it is.
+record like a fix. A body edit whose new text the body already has, and whose
+old text it no longer has, is moot the same way. `raced`: the fix was made but
+the branch moved under it on every try, or moved on the same lines; the reply
+says so and carries RETRY_MARK, which leaves the thread to the next fixer run
+on any later head, MAX_RACES times before it is `left`. `left` and
+`not-taken`: a reply says why, and the thread stays open. `owner`: no reply,
+and the thread stays open; its [decide] tag already says whose it is.
 
 A trusted source is a person the repository names (author association
 OWNER, MEMBER or COLLABORATOR) who can write to it (the API's permission,
@@ -56,7 +70,8 @@ taken thread gets a lane, which picks the model that works it:
 A top-level comment or a review body on the pull request from a person
 with write access is an ask on the whole pull request: posted since the head's last commit that
 is not the fixer's, and not yet answered (the fixer's reply carries
-ASK_MARK). An agent's signed note (🤖) and a command to another bot (a
+ASK_MARK; a `raced` one carries ASK_RETRY_MARK, and is taken again whatever
+was pushed since). An agent's signed note (🤖) and a command to another bot (a
 comment opening with `/` or `@`) are not asks. An ask is routed like a
 thread, by its tags; on a pull request that touches a governing document,
 or only prose, it goes to careful. Its agent may edit any file the pull
@@ -86,6 +101,7 @@ roll-up says so.
 """
 import argparse
 import base64
+import difflib
 import fnmatch
 import hashlib
 import json
@@ -133,6 +149,13 @@ ASK_MARK = "<!-- claude-fixer-ask {} -->"
 ASK_ANSWERED = re.compile(r"<!-- claude-fixer-ask (r?\d+) -->")
 ASK_REPLIER = "github-actions[bot]"
 NOT_AN_ASK = re.compile(r"^\s*[/@]")
+# In the fixer's reply to a thread or an ask whose fix lost to a moving
+# branch: not an answer, so a later run takes it again, at most MAX_RACES
+# times. Counted only in the workflow token's replies.
+RETRY_MARK = "<!-- claude-fixer-retry -->"
+ASK_RETRY_MARK = "<!-- claude-fixer-ask-retry {} -->"
+ASK_RACED = re.compile(r"<!-- claude-fixer-ask-retry (r?\d+) -->")
+MAX_RACES = 2
 
 
 # A thread's path reaches the agent's --allowedTools, so only plain path
@@ -184,21 +207,49 @@ def body_edit(body):
     return pair["old"], pair["new"]
 
 
+def whole_lines(text):
+    return re.compile(r"(?<![^\n])" + text + r"(?![^\n])")
+
+
+def find_old(body, old, to):
+    """Where a body edit's old text is in the body: (pattern, the new text,
+    how many times). When it is not there word for word, two differences are
+    allowed for: a backslash the body has before a backtick, which the
+    reviewer read rendered; and, where the pair only uses the `Head:` line as
+    its anchor, the sha there, which every push moves (the body's is kept)."""
+    pat = whole_lines(re.escape(old))
+    n = len(pat.findall(body))
+    if n:
+        return pat, to, n
+    heads = [HEAD_LINE.findall(x) for x in (old, to, body)]
+    if all(len(h) == 1 for h in heads) and heads[0] == heads[1]:
+        was, now = heads[0][0], heads[2][0]
+        old, to = (HEAD_LINE.sub(lambda m: m.group(0).replace(was, now), x) for x in (old, to))
+    pat = whole_lines(re.escape(old).replace("`", r"\\?`"))
+    return pat, to, len(pat.findall(body))
+
+
 def apply_body(threads, text):
     """Replace each `body` thread's old text in the pull request's body, in
     thread order. The old text must be there exactly once, as whole lines
-    (part of a longer line does not count); otherwise the thread is left. `text` None means the body could not be read. Returns the
+    (part of a longer line does not count; see find_old); otherwise the
+    thread is left, or rejected as moot when the body already had the new
+    text. `text` None means the body could not be read. Returns the
     new body, or None when nothing changed."""
     new = None if text is None else text.replace("\r\n", "\n")
+    before = new
     changed = False
     for t in threads:
         if t.get("status") != "body":
             continue
         old, to = t.pop("old"), t.pop("new")
-        pat = re.compile(r"(?<![^\n])" + re.escape(old) + r"(?![^\n])")
-        n = 0 if new is None else len(pat.findall(new))
         if new is None:
             t.update(status="left", why="the pull request's body could not be read")
+            continue
+        pat, to, n = find_old(new, old, to)
+        if n == 0 and to.strip() and len(whole_lines(re.escape(to)).findall(before)) == 1:
+            t.update(status="rejected", why="the pull request's body already has the body-new text, "
+                     "and no longer the body-old text")
         elif n != 1:
             t.update(status="left", why="the body-old text is not in the pull request's body as whole lines" if n == 0
                      else f"the body-old text is in the pull request's body {n} times, not once")
@@ -271,7 +322,10 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_
     """This head's unresolved threads from a trusted source, with no reply yet
     (a reply means someone, or an earlier fixer run, has already answered
     it), each with its lane. `people_only` takes a person's threads alone (a
-    head the fixer committed). `skipped`, when given, collects a (url,
+    head the fixer committed). A thread whose only replies are the fixer's
+    own RETRY_MARK ones is taken on any head, with the line GitHub now gives
+    it (none once its code changed) and how many `races` it has lost.
+    `skipped`, when given, collects a (url,
     reason) for each trusted thread that is passed over; an untrusted one is
     passed over unlisted."""
     out = []
@@ -288,15 +342,17 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_
         # A reply from a trusted source answers the thread; anyone else's is
         # neither read nor counted, since anyone may reply on a public PR.
         # The fixer's own reply (the workflow token's) answers it too.
+        own = [c for c in comments[1:]
+               if ((c.get("author") or {}).get("login") or "") == ASK_REPLIER.removesuffix("[bot]")]
+        raced = [c for c in own if RETRY_MARK in (c.get("body") or "")]
         repliers = sorted({(c.get("author") or {}).get("login") or "?" for c in comments[1:]
-                           if source(c, trusted_bots, writers)
-                           or ((c.get("author") or {}).get("login") or "") == ASK_REPLIER.removesuffix("[bot]")})
+                           if c not in raced and (c in own or source(c, trusted_bots, writers))})
         why = None
-        if people_only and who != "person":
+        if people_only and who != "person" and not raced:
             why = "the head is the fixer's own commit, and a bot's finding on it is not fixed again"
         elif n.get("isResolved"):
             why = "resolved"
-        elif (first.get("originalCommit") or {}).get("oid") != head:
+        elif (first.get("originalCommit") or {}).get("oid") != head and not raced:
             why = "not this head"
         elif repliers:
             why = "replied by " + ", ".join(repliers)
@@ -306,17 +362,19 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_
             if skipped is not None:
                 skipped.append((first.get("url", ""), why))
             continue
+        start, end = (("startLine", "line") if raced else ("originalStartLine", "originalLine"))
         out.append({
             "thread_id": n["id"],
             "comment_id": first["databaseId"],
             "url": first.get("url", ""),
             "path": n.get("path"),
-            "start": n.get("originalStartLine") or n.get("originalLine"),
-            "end": n.get("originalLine"),
+            "start": n.get(start) or n.get(end),
+            "end": n.get(end),
             "side": n.get("diffSide") or "RIGHT",
             "body": body,
             "source": who,
             "lane": lane(body, n.get("path")),
+            **({"races": len(raced)} if raced else {}),
         })
     return out
 
@@ -345,6 +403,8 @@ def pr_asks(comments, since, writers, skipped=None):
     person's ask that is passed over for its age."""
     answered = {m for c in comments if (c.get("user") or {}).get("login") == ASK_REPLIER
                 for m in ASK_ANSWERED.findall(c.get("body") or "")}
+    raced = [m for c in comments if (c.get("user") or {}).get("login") == ASK_REPLIER
+             for m in ASK_RACED.findall(c.get("body") or "")]
     out = []
     for c in comments:
         user = c.get("user") or {}
@@ -355,7 +415,8 @@ def pr_asks(comments, since, writers, skipped=None):
                 or NOT_AN_ASK.match(body) or str(c.get("id")) in answered):
             continue
         made = when(c.get("created_at"))
-        if since is not None and (made is None or made < since):
+        races = raced.count(str(c.get("id")))
+        if since is not None and (made is None or made < since) and not races:
             if skipped is not None:
                 skipped.append((c.get("html_url", ""), "posted before the head's last commit"))
             continue
@@ -368,6 +429,7 @@ def pr_asks(comments, since, writers, skipped=None):
             "source": "person",
             "lane": lane(body, None),
             "ask": True,
+            **({"races": races} if races else {}),
         })
     return out
 
@@ -570,6 +632,41 @@ def replace_lines(path, text, threads, check_each=False):
     return "".join(lines), done
 
 
+# A suggestion is misplaced when some other lines are at least CLOSE to its
+# text (difflib's ratio) and nearer to it than its own by NEARER. Set on 336
+# past suggestions: these flag 20, and each of those did sit on the wrong lines.
+CLOSE, NEARER = 0.6, 0.2
+
+
+def misplaced(root, path, start, end, new):
+    """Whether a suggestion's text reads as a rewrite of other lines of the
+    file than the ones its thread names. A reviewer can miscount, and a
+    comment posted after a push is pinned to the new head with the old head's
+    line number; nothing in the thread says so. An empty suggestion, and one
+    that keeps every line it replaces, is taken at its word. Indentation is
+    not compared: it makes short lines look alike."""
+    try:
+        lines = [ln.strip() for ln in (Path(root) / path).read_bytes().decode("utf-8").splitlines()]
+    except (OSError, UnicodeDecodeError):
+        return False  # apply_file says why
+    if not new.strip() or not start or not 1 <= start <= end <= len(lines):
+        return False
+    text = [ln.strip() for ln in new.splitlines()]
+    if all(ln in text for ln in lines[start - 1:end]):
+        return False
+    match = difflib.SequenceMatcher(None, autojunk=False)
+    match.set_seq2("\n".join(text))
+    size = end - start + 1
+    match.set_seq1("\n".join(lines[start - 1:end]))
+    bar = max(CLOSE, match.ratio() + NEARER)
+    for i in range(len(lines) - size + 1):
+        match.set_seq1("\n".join(lines[i:i + size]))
+        # The first two are cheap upper bounds of the third.
+        if match.real_quick_ratio() >= bar and match.quick_ratio() >= bar and match.ratio() >= bar:
+            return True
+    return False
+
+
 def shift(t, replaced):
     """Move an agent thread's lines past the suggestions applied above it, or
     say why it cannot be: its own lines were replaced."""
@@ -638,8 +735,13 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
         edit = body_edit(t["body"])
         problem = path_problem(root, path) if path else None
         # The script applies an [easy] fence, or a person's; a bot's other
-        # fence is a proposal its lane's agent weighs.
-        scripted = t["lane"] == "easy" or t["source"] == "person"
+        # fence is a proposal its lane's agent weighs. On a thread taken
+        # again the fence's lines are an older head's, so an agent places it.
+        scripted = (t["lane"] == "easy" or t["source"] == "person") and not t.get("races")
+        if (scripted and len(fences) == 1 and path and not problem and t["end"] and t["side"] == "RIGHT"
+                and misplaced(root, path, t["start"], t["end"], fences[0])):
+            scripted = False
+            t.update(start=None, end=None)
         if t["lane"] == "owner":
             t.update(status="owner", why="it asks for a decision, which is the owner's")
         elif isinstance(edit, str):
@@ -735,6 +837,10 @@ def changed_tracked(root):
     return pairs
 
 
+# Why a finished thread's edit is not kept: which edit was whose cannot be told.
+UNDONE = "the agent fixed it but left another thread on the same file unfinished, so its edits to the file were undone"
+
+
 def plain(text):
     """Model text as one plain line a comment can carry: no control
     characters, no @-mention, at most NOTE_MAX characters."""
@@ -742,25 +848,82 @@ def plain(text):
     return text[:NOTE_MAX]
 
 
-def gate(threads, agent, root, moved=()):
+def by_thread(agent):
+    return {a.get("thread_id"): a for a in agent if isinstance(a, dict)}
+
+
+def is_done(answer):
+    return (answer or {}).get("done") is True
+
+
+def is_unfinished(t, answer):
+    """A rejected thread counts as unfinished: a rejection says the file
+    needs no change for it, so an edit to that file is not trusted either.
+    A rejected ask does not: it spans every file, and says only that the
+    comment asked for no change; it lets no edit in either."""
+    return not is_done(answer) and not (t.get("ask") and (answer or {}).get("rejected") is True)
+
+
+def second(threads, agent, root):
+    """The one more pass that keeps a finished thread from being undone with
+    an unfinished one on its file. Which edit was whose cannot be told, so
+    each such file goes back to how the agent found it and its finished
+    threads alone are asked for again. Returns `files` (path -> the thread
+    ids asked again), the highest `lane` among them and the agent's `tasks`."""
+    answers = by_thread(agent)
+    on = {}
+    for t in threads:
+        if t.get("status") == "agent":
+            on.setdefault(t["path"], []).append(t)
+    files, again = {}, []
+    for path, ts in on.items():
+        finished = [t for t in ts if is_done(answers.get(t["thread_id"]))]
+        if (not finished or not any(is_unfinished(t, answers.get(t["thread_id"])) for t in ts)
+                or ts[0].get("base") == digest(root, path) or path_problem(root, path)):
+            continue
+        snap = next((t["base_contents"] for t in ts if t.get("base_contents")), None)
+        if snap is not None:
+            (Path(root) / path).write_bytes(base64.b64decode(snap))
+        else:
+            git(root, "checkout", "HEAD", "--", path)
+        files[path] = [t["thread_id"] for t in finished]
+        again += finished
+    tasks = {}
+    for t in again:
+        if t.get("ask"):
+            tasks.setdefault(t["thread_id"], {"thread_id": t["thread_id"], "scope": "the whole pull request",
+                                              "paths": [], "finding": t["body"]})["paths"].append(t["path"])
+        else:
+            tasks[t["thread_id"]] = {"thread_id": t["thread_id"], "path": t["path"], "line": t["end"],
+                                     "finding": t["body"]}
+    top = max((LANES.index(t["lane"]) for t in again), default=0)
+    return {"files": files, "lane": LANES[top], "tasks": list(tasks.values())}
+
+
+def gate(threads, agent, root, redo=None, second_agent=()):
     """Keep only changes a taken thread names; revert the
-    rest. `moved` is the paths the base branch changed since the head the
-    threads were read from: the commit lands on the updated head and carries
-    whole files, so a kept file the base also changed would undo the base's
-    change; it is reverted instead. Returns the threads with final statuses
+    rest. `redo` is what `second` returned and `second_agent` that pass's
+    answers: on its files only the threads asked again count, by those
+    answers. Returns the threads with final statuses
     and the files to commit."""
-    answers = {a.get("thread_id"): a for a in agent if isinstance(a, dict)}
+    answers, answers_again = by_thread(agent), by_thread(second_agent)
+    redone = (redo or {}).get("files") or {}
     agent_threads = [t for t in threads if t.get("status") == "agent"]
 
-    def done(t):
-        return answers.get(t["thread_id"], {}).get("done") is True
+    def again(t):
+        return t["thread_id"] in redone.get(t["path"], ())
 
-    # A rejected thread counts as unfinished here: a rejection says the file
-    # needs no change for it, so an edit to that file is not trusted either.
-    # A rejected ask does not: it spans every file, and says only that the
-    # comment asked for no change; it lets no edit in either.
+    def answer(t):
+        return (answers_again if again(t) else answers).get(t["thread_id"])
+
+    def done(t):
+        return is_done(answer(t))
+
+    for t in agent_threads:
+        if again(t):
+            t["lane"] = redo["lane"]  # the model that made the edit
     unfinished = {t["path"] for t in agent_threads
-                  if not done(t) and not (t.get("ask") and answers.get(t["thread_id"], {}).get("rejected") is True)}
+                  if is_unfinished(t, answer(t)) and (again(t) or t["path"] not in redone)}
     # A file the agent edited while leaving one of its threads unfinished
     # loses all the agent's edits: a half edit must not ride in on another
     # thread's fix.
@@ -775,16 +938,14 @@ def gate(threads, agent, root, moved=()):
                      if t["path"] == p and t.get("base_contents")), None)
         if snap is not None and not path_problem(root, p):
             (Path(root) / p).write_bytes(base64.b64decode(snap))
-            undone[p] = "the agent edited it but left a thread on it unfinished, so its edit was undone"
+            undone[p] = UNDONE
             touched_unfinished.discard(p)
     allowed = {t["path"] for t in threads if t.get("status") == "fixed"}
     allowed |= {t["path"] for t in agent_threads if t["path"] not in unfinished and (done(t) or not t.get("ask"))}
     kept, reverted = [], {}
     for path, deleted in changed_tracked(root):
-        if path in moved:
-            why = "the base branch changed it since the review, so the fix would overwrite that"
-        elif path in touched_unfinished:
-            why = "the agent edited it but left a thread on it unfinished"
+        if path in touched_unfinished:
+            why = UNDONE
         elif path not in allowed:
             why = "no taken thread names this path"
         elif deleted:
@@ -802,14 +963,15 @@ def gate(threads, agent, root, moved=()):
             t.update(status="not-taken", why=f"its change was reverted: {reverted.get(t['path'], 'no change')}")
         elif st == "agent":
             t["agent"] = True
-            a = answers.get(t["thread_id"])
+            a = answer(t)
             if a is None:
-                t.update(status="left", why="the agent gave no answer for it")
+                t.update(status="left", why="the agent gave no answer for it"
+                         + (" when asked again without the file's unfinished threads" if again(t) else ""))
             elif a.get("rejected") is True and a.get("done") is not True:
                 why = plain(a.get("why"))
                 if not why:
                     t.update(status="left", why="the agent rejected it without saying why")
-                elif t["path"] in undone or t["path"] in touched_unfinished:
+                elif t["path"] in undone or t["path"] in touched_unfinished or (t["path"] in redone and not again(t)):
                     t.update(status="left", why="the agent rejected it but edited its file, so the edit was undone")
                 elif "base_contents" in t:
                     # The agent judged the file with a suggestion applied,
@@ -821,16 +983,69 @@ def gate(threads, agent, root, moved=()):
             elif a.get("done") is not True:
                 t.update(status="left", why=plain(a.get("why")) or "the agent did not take it")
             elif t["path"] in undone:
-                t.update(status="left", why=f"the agent said done but {undone[t['path']]}")
+                t.update(status="left", why=undone[t["path"]])
             elif t["path"] in kept:
                 t.update(status="fixed", how="agent")
             else:
-                t.update(status="left", why=f"the agent said done but {reverted.get(t['path'], 'changed nothing')}")
+                why = reverted.get(t["path"])
+                t.update(status="left", why=why if why == UNDONE else f"the agent said done but {'its edit was reverted: ' + why if why else 'changed nothing'}")
     additions = [{"path": p,
                   "contents": base64.b64encode((Path(root) / p).read_bytes()).decode()}
                  for p in kept]
     return {"threads": collapse(threads), "additions": additions,
             "reverted": [{"path": p, "why": w} for p, w in reverted.items()]}
+
+
+def blob_at(root, rev, path):
+    """(mode, sha) of a path in a commit, or None."""
+    out = git(root, "-c", "core.quotepath=off", "ls-tree", "-z", rev, "--", path).decode("utf-8")
+    return (out.split()[0], out.split()[2]) if out else None
+
+
+def carry(root, path, fixed, onto):
+    """The file to commit on `onto` so that it holds the fix and everything
+    `onto` has: (bytes, None), or (None, why). `fixed` was edited from the
+    checkout's HEAD. The commit carries whole files, so a file `onto` has
+    changed is merged three ways, never written over."""
+    was, now = blob_at(root, "HEAD", path), blob_at(root, onto, path)
+    if was is None or now is None or not now[0].startswith("100"):
+        return None, "the branch removed or replaced the file meanwhile"
+    if was[1] == now[1]:
+        return fixed, None
+    theirs = git(root, "cat-file", "blob", now[1])
+    with tempfile.TemporaryDirectory() as tmp:
+        sides = []
+        for name, data in (("now", theirs), ("was", git(root, "cat-file", "blob", was[1])), ("fixed", fixed)):
+            Path(tmp, name).write_bytes(data)
+            sides.append(str(Path(tmp, name)))
+        got = subprocess.run(["git", "merge-file", "-p", *sides], capture_output=True)
+    if got.returncode:
+        return None, "the branch changed the same lines meanwhile"
+    if got.stdout == theirs:
+        return None, "the branch made the same change meanwhile"
+    text, before = (b.decode("utf-8", errors="replace") for b in (got.stdout, theirs))
+    if parse_problem(path, text) and not parse_problem(path, before):
+        return None, "with the branch's new changes and the fix together the file no longer parses"
+    return got.stdout, None
+
+
+def land(doc, root, onto):
+    """The gate's result carried onto the commit `onto` (see carry). A thread
+    whose file cannot be is `raced`; an ask is when any of its files is."""
+    additions, lost = [], {}
+    for a in doc["additions"]:
+        data, why = carry(root, a["path"], base64.b64decode(a["contents"]), onto)
+        if why:
+            lost[a["path"]] = why
+        else:
+            additions.append({"path": a["path"], "contents": base64.b64encode(data).decode()})
+    threads = [dict(t) for t in doc["threads"]]
+    for t in threads:
+        hit = [p for p in ([t.get("path")] if not t.get("ask") else t.get("paths") or []) if p in lost]
+        if t.get("status") == "fixed" and hit:
+            t.update(status="raced", why=f"{lost[hit[0]]} ({hit[0]})")
+    return {**doc, "threads": threads, "additions": additions,
+            "reverted": doc["reverted"] + [{"path": p, "why": w} for p, w in lost.items()]}
 
 
 def collapse(threads):
@@ -886,9 +1101,10 @@ def lane_answers(lane_dir):
     return out
 
 
-def report(threads, sha, failure, sign, note="", body_failure="", signs=None):
-    """One reply per thread and the roll-up. A fix without a commit is `left`;
-    so is a body edit that was not saved. A fixed or rejected thread is marked
+def report(threads, sha, failure, sign, note="", body_failure="", signs=None, raced=False):
+    """One reply per thread and the roll-up. A fix without a commit is `left`,
+    or `raced` when only the moving branch stopped it (`raced`), until it has
+    lost MAX_RACES times before; so is a body edit that was not saved. A fixed or rejected thread is marked
     to be resolved; every other one stays open for the author. An owner
     thread gets no reply.
     `signs` maps a lane to the signature of the model that worked it; a
@@ -902,8 +1118,13 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None):
                 t.update(status="left", why=f"the pull request's body was not saved: {body_failure}")
             else:
                 t.update(status="fixed", how="body")
+        elif t["status"] == "fixed" and not sha and raced:
+            t.update(status="raced", why=failure or "the branch moved")
         elif t["status"] == "fixed" and not sha:
             t.update(status="left", why=f"fixed in the runner but not committed: {failure or 'no commit'}")
+        if t["status"] == "raced" and t.get("races", 0) >= MAX_RACES:
+            t.update(status="left", why=f"fixed in the runner but not committed, {t['races'] + 1} runs in a row: {t['why']}")
+        mark = ""
         if t["status"] == "fixed" and t.get("how") == "body":
             text = "🤖 Fixed in the pull request's body (the body-old text replaced by the body-new text)."
         elif t["status"] == "fixed":
@@ -913,6 +1134,9 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None):
         elif t["status"] == "rejected":
             text = (f"🤖 Rejected by the fixer: {t['why'].rstrip('.')}. No change made; the fixer resolves the "
                     "thread, so reopen it if the finding stands.")
+        elif t["status"] == "raced":
+            text = f"🤖 Not landed yet: {t['why']}. The fixer's next run on this pull request takes it again."
+            mark = f"\n\n{RETRY_MARK}"
         elif t["status"] == "not-taken":
             text = f"🤖 Not taken by the fixer: {t['why']}."
         elif t["status"] == "owner":
@@ -928,14 +1152,16 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None):
             # No thread to reply in: a comment on the pull request, naming
             # the ask, with the mark that keeps a later run off it.
             text = f"🤖 On {t.get('url') or 'a comment'}: " + text.removeprefix("🤖 ")
+            end = (ASK_RETRY_MARK if mark else ASK_MARK).format(t["comment_id"])
             replies.append({"comment_id": t["comment_id"], "kind": "ask", "thread_id": t["thread_id"],
-                            "body": f"{text}\n\n{signed}\n\n{ASK_MARK.format(t['comment_id'])}", "resolve": False})
+                            "body": f"{text}\n\n{signed}\n\n{end}", "resolve": False})
             continue
-        replies.append({"comment_id": t["comment_id"], "body": f"{text}\n\n{signed}",
+        replies.append({"comment_id": t["comment_id"], "body": f"{text}\n\n{signed}{mark}",
                         "thread_id": t["thread_id"], "resolve": t["status"] in ("fixed", "rejected")})
-    counts = {k: sum(t["status"] == k for t in threads) for k in ("fixed", "rejected", "not-taken", "left", "owner")}
+    counts = {k: sum(t["status"] == k for t in threads) for k in ("fixed", "rejected", "not-taken", "raced", "left", "owner")}
     md = ["### Claude fixer", "",
-          f"fixed {counts['fixed']}, rejected {counts['rejected']}, not taken {counts['not-taken']}, left {counts['left']}, "
+          f"fixed {counts['fixed']}, rejected {counts['rejected']}, not taken {counts['not-taken']}, "
+          f"raced {counts['raced']}, left {counts['left']}, "
           f"for the owner {counts['owner']}"
           + (f"; commit {sha}" if sha else "") + (f"; {note}" if note else ""), ""]
     if threads:
@@ -1212,6 +1438,15 @@ def merge_comment(state, base, sign, marker, sha="", failure=""):
     return "\n".join(lines + ["", marker, sign]) + "\n"
 
 
+def read_list(path):
+    """An agent's answer file; anything but a JSON list counts as no answers."""
+    try:
+        got = json.loads(Path(path).read_text()) if path else []
+    except (OSError, ValueError):
+        return []
+    return got if isinstance(got, list) else []
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1234,12 +1469,24 @@ def main(argv=None):
     g.add_argument("--plan", required=True)
     g.add_argument("--agent", required=True)
     g.add_argument("--root", default=".")
-    g.add_argument("--moved", help="file of paths (one per line) the base changed since the review's head")
+    g.add_argument("--second", help="what `second` wrote; no such file means no second pass")
+    g.add_argument("--second-agent", help="the second pass's answers")
     g.add_argument("--out", required=True)
+    s = sub.add_parser("second", help="undo the files left half done and list the finished threads to ask for again")
+    s.add_argument("--plan", required=True)
+    s.add_argument("--agent", required=True)
+    s.add_argument("--root", default=".")
+    s.add_argument("--out", required=True)
+    d = sub.add_parser("land", help="the gate's files carried onto the commit the fix will sit on")
+    d.add_argument("--gate", required=True)
+    d.add_argument("--onto", required=True, help="a commit in the checkout's object store")
+    d.add_argument("--root", default=".")
+    d.add_argument("--out", required=True)
     r = sub.add_parser("report")
     r.add_argument("--gate", required=True)
     r.add_argument("--sha", default="")
     r.add_argument("--failure", default="")
+    r.add_argument("--raced", action="store_true", help="the failure is only that the branch kept moving")
     r.add_argument("--note", default="")
     r.add_argument("--body-failure", default="", help="why the edited body was not saved")
     r.add_argument("--sign", required=True)
@@ -1345,19 +1592,16 @@ def main(argv=None):
             Path(a.body_out).write_text(new_body)
     elif a.cmd == "answers":
         res = lane_answers(a.dir)
+    elif a.cmd == "second":
+        res = second(json.loads(Path(a.plan).read_text()), read_list(a.agent), a.root)
     elif a.cmd == "gate":
-        try:
-            agent = json.loads(Path(a.agent).read_text())
-        except (OSError, ValueError):
-            agent = []
-        try:
-            moved = set(Path(a.moved).read_text().splitlines()) if a.moved else set()
-        except OSError:
-            moved = set()
-        res = gate(json.loads(Path(a.plan).read_text()), agent if isinstance(agent, list) else [], a.root, moved)
+        redo = json.loads(Path(a.second).read_text()) if a.second and Path(a.second).exists() else None
+        res = gate(json.loads(Path(a.plan).read_text()), read_list(a.agent), a.root, redo, read_list(a.second_agent))
+    elif a.cmd == "land":
+        res = land(json.loads(Path(a.gate).read_text()), a.root, a.onto)
     else:
         doc = json.loads(Path(a.gate).read_text())
-        res = report(doc["threads"], a.sha, a.failure, a.sign, a.note, a.body_failure, json.loads(a.signs))
+        res = report(doc["threads"], a.sha, a.failure, a.sign, a.note, a.body_failure, json.loads(a.signs), a.raced)
     Path(a.out).write_text(json.dumps(res, ensure_ascii=False, indent=1))
     return 0
 
