@@ -7,7 +7,9 @@ where the tests reach it.
   plan    the review threads (GraphQL nodes) -> this head's open, unanswered
           threads from a trusted source, each routed to a lane (below),
           suggestion fences applied to the checkout and
-          the agent's line numbers moved past them; a body-old/body-new
+          the agent's line numbers moved past them; a suggestion that
+          reads as a rewrite of other lines than its thread's (misplaced)
+          is not applied but goes to its lane's agent, with no line; a body-old/body-new
           fence pair replaced in the pull request's body text; on a head
           the fixer itself committed, a person's threads only; and the
           pull request's top-level comments that ask for a change (asks,
@@ -100,6 +102,7 @@ roll-up says so.
 """
 import argparse
 import base64
+import difflib
 import fnmatch
 import hashlib
 import json
@@ -630,6 +633,41 @@ def replace_lines(path, text, threads, check_each=False):
     return "".join(lines), done
 
 
+# A suggestion is misplaced when some other lines are at least CLOSE to its
+# text (difflib's ratio) and nearer to it than its own by NEARER. Set on 336
+# past suggestions: these flag 20, and each of those did sit on the wrong lines.
+CLOSE, NEARER = 0.6, 0.2
+
+
+def misplaced(root, path, start, end, new):
+    """Whether a suggestion's text reads as a rewrite of other lines of the
+    file than the ones its thread names. A reviewer can miscount, and a
+    comment posted after a push is pinned to the new head with the old head's
+    line number; nothing in the thread says so. An empty suggestion, and one
+    that keeps every line it replaces, is taken at its word. Indentation is
+    not compared: it makes short lines look alike."""
+    try:
+        lines = [ln.strip() for ln in (Path(root) / path).read_bytes().decode("utf-8").splitlines()]
+    except (OSError, UnicodeDecodeError):
+        return False  # apply_file says why
+    if not new.strip() or not start or not 1 <= start <= end <= len(lines):
+        return False
+    text = [ln.strip() for ln in new.splitlines()]
+    if all(ln in text for ln in lines[start - 1:end]):
+        return False
+    match = difflib.SequenceMatcher(None, autojunk=False)
+    match.set_seq2("\n".join(text))
+    size = end - start + 1
+    match.set_seq1("\n".join(lines[start - 1:end]))
+    bar = max(CLOSE, match.ratio() + NEARER)
+    for i in range(len(lines) - size + 1):
+        match.set_seq1("\n".join(lines[i:i + size]))
+        # The first two are cheap upper bounds of the third.
+        if match.real_quick_ratio() >= bar and match.quick_ratio() >= bar and match.ratio() >= bar:
+            return True
+    return False
+
+
 def shift(t, replaced):
     """Move an agent thread's lines past the suggestions applied above it, or
     say why it cannot be: its own lines were replaced."""
@@ -701,6 +739,10 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
         # fence is a proposal its lane's agent weighs. On a thread taken
         # again the fence's lines are an older head's, so an agent places it.
         scripted = (t["lane"] == "easy" or t["source"] == "person") and not t.get("races")
+        if (scripted and len(fences) == 1 and path and not problem and t["end"] and t["side"] == "RIGHT"
+                and misplaced(root, path, t["start"], t["end"], fences[0])):
+            scripted = False
+            t.update(start=None, end=None)
         if t["lane"] == "owner":
             t.update(status="owner", why="it asks for a decision, which is the owner's")
         elif isinstance(edit, str):

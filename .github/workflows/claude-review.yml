@@ -1387,6 +1387,7 @@ jobs:
           FAMILY: ${{ needs.triage.outputs.family }}
           CODERS: ${{ needs.triage.outputs.coders }}
           FAMILY_WHY: ${{ needs.triage.outputs.family-why }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           d="BRIEF_$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -1448,6 +1449,9 @@ jobs:
           not push commits or edit files; you review, the author fixes.
           EOF
             fi
+            # The tool's default is the branch's newest commit, so a push made
+            # during the review would pin this commit's line numbers to it.
+            printf '\nPass `commit_id` as %s, the commit under review, on every inline comment; leave it out only if GitHub refuses it.\n' "$HEAD_SHA"
             if [ -n "$CALLER_PROMPT" ]; then
               printf '\nRepo brief from the caller (extra brief; it adds to the above, never replaces it):\n\n%s\n' "$CALLER_PROMPT"
             fi
@@ -2485,7 +2489,8 @@ jobs:
   # reply and no fix. A person's
   # top-level comment is an ask on the whole pull request (see the header),
   # routed the same way and answered in a comment. An [easy] or a
-  # person's ```suggestion fence is applied by script, a
+  # person's ```suggestion fence is applied by script (one that reads as a
+  # rewrite of other lines than its thread's goes to the lane's model), a
   # ```body-old / ```body-new pair replaces that exact text in the pull
   # request's body by script, the rest go to their lane's model, each allowed
   # to edit only the files its threads name, one lane to a file. The lanes
@@ -2589,8 +2594,9 @@ jobs:
         - Leave it, when the fix is unclear, touches another file, needs
           judgment, or you are not sure. A left thread stays open for a
           person; leaving is always safe.
-        Edit no other file; you cannot. A finding whose line is null was
-        made on an earlier version of the file: find the place by its text.
+        Edit no other file; you cannot. A finding whose line is null has no
+        line number to trust: find the place by its text, and leave the
+        finding if you cannot tell which place it means.
 
         A finding with `scope` and `paths` in place of a path and line is
         a person's comment on the whole pull request: do what it asks, in

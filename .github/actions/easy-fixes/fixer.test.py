@@ -5,7 +5,7 @@
 #
 # What matters: only this head's open, unanswered threads from a trusted
 # source are taken, each in its lane; a suggestion fence replaces exactly its
-# lines; any path, hooks and workflows included, is fixed like another; an
+# lines, and one that reads as a rewrite of other lines is placed by an agent; any path, hooks and workflows included, is fixed like another; an
 # edit no taken thread
 # names never reaches the commit; every thread gets one reply; only a
 # fixed thread, or one the fixer is sure is moot or invalid, is resolved; and
@@ -316,16 +316,21 @@ class Parses(unittest.TestCase):
         return subprocess.run(["python3", str(SCRIPT), "parses", *(str(Path(r.root, f)) for f in files)],
                               capture_output=True, text=True)
 
-    def test_a_suggestion_anchored_three_lines_low_is_refused_and_its_thread_stays_open(self):
+    def test_a_suggestion_that_breaks_its_script_is_refused_and_its_thread_stays_open(self):
         r = Repo({self.WF: NODE_WORKFLOW})
-        r.plan([node(1, self.WF, 16, fence(LOOKUP), start=14)])
+        r.plan([node(1, self.WF, 17, fence("          let title\n"))])
         self.assertEqual(r.read(self.WF), NODE_WORKFLOW)
         gated = r.gate([])
         self.assertEqual(gated["additions"], [])
         self.assertEqual(gated["threads"][0]["status"], "not-taken")
         res = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "c" * 40, "--sign", SIGN)
         self.assertFalse(res["replies"][0]["resolve"])
-        self.assertIn("'number' has already been declared", res["replies"][0]["body"])
+        self.assertIn("'title' has already been declared", res["replies"][0]["body"])
+
+    def test_one_anchored_three_lines_low_is_not_applied_there_but_given_to_an_agent(self):
+        r = Repo({self.WF: NODE_WORKFLOW})
+        (t,) = r.plan([node(1, self.WF, 16, fence(LOOKUP), start=14)])
+        self.assertEqual((r.read(self.WF), t["status"], t["end"]), (NODE_WORKFLOW, "agent", None))
 
     def test_the_same_suggestion_on_its_own_lines_is_applied(self):
         r = Repo({self.WF: NODE_WORKFLOW})
@@ -1170,6 +1175,62 @@ class HeadLine(unittest.TestCase):
                                          "name: Reply in each thread and roll up")]
         self.assertEqual(order, sorted(order))
         self.assertIn('"$SCRIPT" head-line', wf)
+
+
+class Misplaced(unittest.TestCase):
+    """A suggestion pinned to a line it does not rewrite is never applied
+    there by the script; its lane's agent finds the place."""
+    # The review read a head where the filter was on line 5; a push put two
+    # lines above it, and GitHub pinned the comment to line 5 of the new head.
+    MOVED = ("def assess(repos, refs, left=False):\n"
+             "    \"\"\"Every open pull request;\n"
+             "    with `left`, only those with a thread left.\"\"\"\n"
+             "    for ref in refs:\n"
+             "        repo, _, n = ref.lower().partition(\"#\")\n"
+             "    if left:\n"
+             "        prs = [f for f in prs if f.get(\"fixer_left\")]\n")
+    FILTER = "        prs = [f for f in prs if f.get(\"fixer_left\") or f.get(\"threads_unread\")]\n"
+
+    def plan(self, text, *nodes, path="a.py", **kw):
+        r = Repo({path: text})
+        return r, r.plan(list(nodes), **kw)
+
+    def test_a_stale_line_number_does_not_overwrite_the_line_now_there(self):
+        r, (t,) = self.plan(self.MOVED, node(1, "a.py", 5, fence(self.FILTER)))
+        self.assertEqual(r.read("a.py"), self.MOVED)
+        self.assertEqual((t["status"], t["lane"], t["start"], t["end"]), ("agent", "easy", None, None))
+
+    def test_the_line_it_was_written_against_takes_it(self):
+        r, (t,) = self.plan(self.MOVED, node(1, "a.py", 7, fence(self.FILTER)))
+        self.assertEqual(t["status"], "fixed")
+        self.assertEqual(r.read("a.py"), self.MOVED.replace("        prs = [f for f in prs if f.get(\"fixer_left\")]\n", self.FILTER))
+
+    def test_a_person_s_misplaced_one_goes_to_an_agent_and_the_round_cap_holds_it(self):
+        spent = [{"message": "fix\n\nClaude-Fixer-Run: 1\nClaude-Fixer-Lanes: mechanical", "date": "2026-12-16T10:00:00Z"}] * 9
+        body = "Keep them.\n```suggestion\n" + self.FILTER + "```"
+        _, (t,) = self.plan(self.MOVED, person(1, "a.py", 5, body))
+        self.assertEqual((t["status"], t["lane"]), ("agent", "mechanical"))
+        _, (t,) = self.plan(self.MOVED, person(1, "a.py", 5, body), commits=spent)
+        self.assertEqual(t["status"], "left")
+        self.assertIn("round cap", t["why"])
+
+    def test_a_suggestion_that_keeps_its_line_or_rewrites_it_whole_is_applied(self):
+        # A line added under its anchor may read like another line of the file.
+        jobs = "jobs:\n  triage:\n    name: triage (not on a comment)\n  fixer:\n    runs-on: x\n"
+        r, (t,) = self.plan(jobs, node(1, "a.txt", 4, fence("  fixer:\n    name: triage (on a comment)\n")), path="a.txt")
+        self.assertEqual(t["status"], "fixed")
+        self.assertIn("  fixer:\n    name: triage (on a comment)\n    runs-on: x\n", r.read("a.txt"))
+        # Like nothing in the file: nothing says the anchor is wrong. An
+        # empty fence, which deletes its lines, has no text to compare.
+        for new in ("something else entirely\n", ""):
+            _, (t,) = self.plan(jobs, node(1, "a.txt", 2, fence(new)), path="a.txt")
+            self.assertEqual(t["status"], "fixed")
+
+    def test_the_review_pins_its_comments_to_the_commit_it_read(self):
+        wf = (HERE.parents[1] / "workflows" / "claude-review.yml").read_text()
+        brief = wf[wf.index("name: Compose the review brief"):].split("      - name:", 1)[0]
+        self.assertIn("HEAD_SHA: ${{ github.event.pull_request.head.sha }}", brief)
+        self.assertIn("Pass `commit_id`", brief)
 
 
 class SecondPass(unittest.TestCase):
