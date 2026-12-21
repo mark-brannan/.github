@@ -31,6 +31,11 @@ name: ci-gate
 # red run, "ci-gate / green" on a clean one -- and it sits in the merge box
 # next to the gate. Same information is in the gate's step summary for the
 # Checks tab. Do not add `why` to a ruleset: its name changes.
+#
+# A job can say more than its own name. Give it a `why` output, one short
+# line set on failure ("prt.test.py: test_sum"), and the check reads
+# "ci-gate / not green: tool-tests (prt.test.py: test_sum)". Optional: a job
+# without one is named as before.
 
 on:
   workflow_call:
@@ -66,7 +71,9 @@ jobs:
           ok='["success"]'
           [ "$ALLOW_SKIPPED" = true ] && ok='["success","skipped"]'
           bad=$(jq -r --argjson ok "$ok" \
-            '[to_entries[] | select([.value.result] | inside($ok) | not) | .key] | join(" ")' <<<"$RESULTS")
+            '[to_entries[] | select([.value.result] | inside($ok) | not)
+              | (.value.outputs.why // "" | gsub("\\s+"; " ") | .[:120]) as $why
+              | .key + (if $why == "" then "" else " (\($why))" end)] | join(" ")' <<<"$RESULTS")
           echo "bad=$bad" >> "$GITHUB_OUTPUT"
           {
             echo "| job | result |"
