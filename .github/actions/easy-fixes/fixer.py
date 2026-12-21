@@ -143,6 +143,9 @@ LANES = ("easy", "mechanical", "careful")
 # Every fixer commit carries this trailer, and a head that does is not fixed
 # again on a bot's word: the fixer never answers its own commit.
 TRAILER = "Claude-Fixer-Run:"
+# Beside it on a fix carried onto a push that landed while the fixer worked:
+# that push's own findings come on this head, so a bot's word counts there.
+CARRIED_TRAILER = "Claude-Fixer-Carried-Onto:"
 # A fix commit's lanes; the round cap counts the commits whose lanes go past easy.
 LANES_TRAILER = "Claude-Fixer-Lanes:"
 # The fixer's reply to an ask carries this, so a later run does not take the
@@ -213,6 +216,11 @@ def whole_lines(text):
     return re.compile(r"(?<![^\n])" + text + r"(?![^\n])")
 
 
+def rendered(text):
+    """A pattern for `text` as whole lines, a backslash allowed before each backtick."""
+    return whole_lines(re.escape(text).replace("`", r"\\?`"))
+
+
 def find_old(body, old, to):
     """Where a body edit's old text is in the body: (pattern, the old text,
     the new text, how many times). When it is not there word for word, two differences are
@@ -227,7 +235,7 @@ def find_old(body, old, to):
     if all(len(h) == 1 for h in heads) and heads[0] == heads[1]:
         was, now = heads[0][0], heads[2][0]
         old, to = (HEAD_LINE.sub(lambda m: m.group(0).replace(was, now), x) for x in (old, to))
-    pat = whole_lines(re.escape(old).replace("`", r"\\?`"))
+    pat = rendered(old)
     return pat, old, to, len(pat.findall(body))
 
 
@@ -255,7 +263,7 @@ def apply_body(threads, text):
         # A deletion is the reverse, so its new text was always there: with the
         # old text gone, the line may have been dropped or only reworded.
         cut = old != to and whole_lines(re.escape(to)).search(old)
-        if (kept or n == 0 and not cut) and to.strip() and len(whole_lines(re.escape(to)).findall(before)) == 1:
+        if (kept or n == 0 and not cut) and to.strip() and len(rendered(to).findall(before)) == 1:
             t.update(status="rejected", why="the pull request's body already has the body-new text"
                      + ("" if kept else ", and no longer the body-old text"))
         elif n != 1:
@@ -330,7 +338,7 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_
     """This head's unresolved threads from a trusted source, with no reply yet
     (a reply means someone, or an earlier fixer run, has already answered
     it), each with its lane. `people_only` takes a person's threads alone (a
-    head the fixer committed). A thread whose only replies are the fixer's
+    head the fixer committed, with no push under it that no review has read). A thread whose only replies are the fixer's
     own RETRY_MARK ones is taken on any head, with the line GitHub now gives
     it (none once its code changed) and how many `races` it has lost.
     `skipped`, when given, collects a (url,
@@ -705,8 +713,8 @@ def digest(root, path):
         return None
 
 
-def by_fixer(message):
-    return any(ln.strip().startswith(TRAILER) for ln in (message or "").splitlines())
+def by_fixer(message, trailer=TRAILER):
+    return any(ln.strip().startswith(trailer) for ln in (message or "").splitlines())
 
 
 def round_cap(commits, max_rounds):
@@ -736,7 +744,8 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
     `cap_why`, when set, is why the lanes past easy are not run (round_cap).
     `asks` are pr_asks' threads; `files` the pull request's changed paths,
     the files an ask's agent may edit."""
-    threads = review_threads(nodes, head, skipped, trusted_bots, people_only=by_fixer(head_message), writers=writers)
+    own_work = by_fixer(head_message) and not by_fixer(head_message, CARRIED_TRAILER)
+    threads = review_threads(nodes, head, skipped, trusted_bots, people_only=own_work, writers=writers)
     for t in asks:
         if t["lane"] != "owner" and files and (any(governing(f) for f in files)
                                                or all(f.lower().endswith(PROSE) for f in files)):
@@ -1053,7 +1062,8 @@ def carry(root, path, fixed, onto):
 
 def land(doc, root, onto):
     """The gate's result carried onto the commit `onto` (see carry). A thread
-    whose file cannot be is `raced`; an ask is when any file it changed is. One
+    whose file cannot be is `raced`; an ask is when any file it changed is, and
+    its other files are then held back too, unless another fix is in them. One
     whose fix the branch already holds is moot: `rejected`."""
     additions, lost = [], {}
     for a in doc["additions"]:
@@ -1072,6 +1082,11 @@ def land(doc, root, onto):
             t.update(status="raced", why=f"{lost[hit[0]]} ({hit[0]})")
         elif any(p in lost for p in own) and not any(a["path"] in own for a in additions):
             t.update(status="rejected", why=ALREADY)
+    # Half an ask's fix can break the branch, so none of it goes in.
+    needed = {p for t in threads if t.get("status") == "fixed" for p in [t.get("path"), *(t.get("fixed_paths") or [])]}
+    half = {p for t in threads if t.get("ask") and t.get("status") == "raced" for p in t.get("fixed_paths") or []} - needed
+    lost.update({a["path"]: "another file of the same fix was held back" for a in additions if a["path"] in half})
+    additions = [a for a in additions if a["path"] not in half]
     return {**doc, "threads": threads, "additions": additions,
             "reverted": doc["reverted"] + [{"path": p, "why": w} for p, w in lost.items()]}
 
@@ -1166,7 +1181,8 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None, ra
             text = (f"🤖 Rejected by the fixer: {t['why'].rstrip('.')}. No change made; the fixer resolves the "
                     "thread, so reopen it if the finding stands.")
         elif t["status"] == "raced":
-            text = f"🤖 Not landed yet: {t['why']}. The fixer's next run on this pull request takes it again."
+            text = (f"🤖 Not landed yet: {t['why']}. "
+                    "The fixer's next run behind a review or a comment here takes it again; until then it stays open.")
             mark = f"\n\n{RETRY_MARK}"
         elif t["status"] == "not-taken":
             text = f"🤖 Not taken by the fixer: {t['why']}."

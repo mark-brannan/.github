@@ -1452,6 +1452,9 @@ jobs:
             # The tool's default is the branch's newest commit, so a push made
             # during the review would pin this commit's line numbers to it.
             printf '\nPass `commit_id` as %s, the commit under review, on every inline comment; leave it out only if GitHub refuses it.\n' "$HEAD_SHA"
+            # `gh pr diff` shows the live head, so a push before it is read
+            # gives another commit's line numbers.
+            printf '\nRight after reading the diff, run `gh pr view --json headRefOid`. If it is not %s, a push landed and the line numbers may be another commit'"'"'s: put no suggestion fence in any inline comment, and quote the line each finding is about.\n' "$HEAD_SHA"
             if [ -n "$CALLER_PROMPT" ]; then
               printf '\nRepo brief from the caller (extra brief; it adds to the above, never replaces it):\n\n%s\n' "$CALLER_PROMPT"
             fi
@@ -2515,7 +2518,9 @@ jobs:
   # App-token commit fires `synchronize` (a `review:deep` label or
   # `followup-risky-only: false` lets that review post again), so plan takes
   # no bot's thread on a head whose message carries the fixer's
-  # `Claude-Fixer-Run:` trailer; a person's still goes. The trailer, not the
+  # `Claude-Fixer-Run:` trailer; a person's still goes, and so does a bot's
+  # when `Claude-Fixer-Carried-Onto:` is beside it: the fix then sits on a
+  # push no earlier review read. The trailer, not the
   # event's sender, is the guard: agent sessions
   # open and push pull requests as the same App, and a sender test skipped
   # every one of them (mark-brannan/claude#356).
@@ -3282,7 +3287,8 @@ jobs:
       # and carries its files onto whatever head the branch then has. The API
       # answers 202 and merges later, so wait for the head to move. While that
       # merge is in flight nothing is committed, since it could land over the
-      # commit; the fixes wait for the next run, which its push starts.
+      # commit; the fixes wait for the next run behind a posted review or a
+      # comment, which the merge's own run may not be (the content is the same).
       - if: "!cancelled() && steps.plan.outcome == 'success' && steps.plan.outputs.threads > 0"
         name: Gate the fixes and update the branch if it is behind
         id: update
@@ -3426,6 +3432,9 @@ jobs:
             # own; the lanes trailer is what fixer.py's round cap counts.
             lanes=$(jq -r '[.threads[] | select(.status == "fixed" and .how == "agent") | .lane // "easy"] | unique | join(",")' "$FIXER_DIR/gate.json")
             body=$(printf '%s\n\nClaude-Fixer-Run: %s\nClaude-Fixer-Lanes: %s' "$body" "$GITHUB_RUN_ID" "$lanes")
+            # Carried onto a push this run's review did not read: the next
+            # run's findings on it are not findings on the fixer's own work.
+            [ "$target" = "$TARGET_SHA" ] || body=$(printf '%s\nClaude-Fixer-Carried-Onto: %s' "$body" "$target")
             for lane in $(jq -r '[.threads[] | select(.status == "fixed" and .how == "agent") | .lane] | unique | .[]' "$FIXER_DIR/gate.json"); do
               case "$lane" in
                 mechanical) who="Claude Sonnet 5.5" ;;

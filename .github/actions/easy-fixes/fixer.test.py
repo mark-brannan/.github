@@ -244,6 +244,12 @@ class Plan(unittest.TestCase):
         res = r.plan([node(1, "a.txt", 1, fence("A\n"))], head_message="a human commit\n")
         self.assertEqual(res[0]["status"], "fixed")
 
+    def test_a_bots_finding_on_a_fix_carried_onto_a_push_is_taken(self):
+        r = Repo({"a.txt": "1\n"})
+        res = r.plan([node(1, "a.txt", 1, fence("A\n"))],
+                     head_message=f"fix\n\nClaude-Fixer-Run: 42\nClaude-Fixer-Lanes: easy\nClaude-Fixer-Carried-Onto: {'d' * 40}\n")
+        self.assertEqual(res[0]["status"], "fixed")
+
     def test_agent_lines_move_past_a_suggestion_above_them(self):
         r = Repo({"a.txt": "".join(f"{i}\n" for i in range(1, 13))})
         res = r.plan([node(1, "a.txt", 2, fence("two\ntwo-b\ntwo-c\n")),   # 1 line -> 3
@@ -1153,6 +1159,12 @@ class Body(unittest.TestCase):
         self.assertEqual(plan[0]["status"], "body")
         self.assertEqual(r.new_body(), "Adds.\n\nTests: `x.py` (6).\n\nChurn: 190 lines.\n")
 
+    def test_an_addition_already_made_beside_escaped_backticks_is_moot(self):
+        r = Repo({"a.txt": "1\n"})
+        plan = r.plan([node(1, "a.txt", 1, body_fix("Tests: `x.py` (6).", "Tests: `x.py` (6).\n\nChurn: 190 lines."))],
+                      pr_body="Tests: \\`x.py\\` (6).\n\nChurn: 190 lines.\n")
+        self.assertEqual((plan[0]["status"], r.new_body()), ("rejected", None))
+
     def test_half_a_pair_or_a_suggestion_beside_it_is_not_taken(self):
         r = Repo({"a.txt": "1\n"})
         half = "🤖 [nit] [easy] x\n```body-new\nHead: 2\n```\n"
@@ -1278,6 +1290,7 @@ class Misplaced(unittest.TestCase):
         brief = wf[wf.index("name: Compose the review brief"):].split("      - name:", 1)[0]
         self.assertIn("HEAD_SHA: ${{ github.event.pull_request.head.sha }}", brief)
         self.assertIn("Pass `commit_id`", brief)
+        self.assertIn("gh pr view --json headRefOid", brief)
 
 
 class SecondPass(unittest.TestCase):
@@ -1434,7 +1447,8 @@ class Land(unittest.TestCase):
                 r.write("a.txt", r.read("a.txt").replace("2\n", "TWO\n"))
             r.gate([{"thread_id": asked, "done": True}])
             files, st, _ = self.landed(r, onto)
-            self.assertEqual((files, st), ({"b.txt": "B\n"}, {"T1": "raced", asked: status}))
+            # An ask held back takes its other file with it.
+            self.assertEqual((files, st), ({} if also else {"b.txt": "B\n"}, {"T1": "raced", asked: status}))
 
     def test_a_merge_that_no_longer_parses_is_held_back(self):
         # Each side alone is valid; together they give one key twice.
@@ -1451,8 +1465,18 @@ class Land(unittest.TestCase):
         r.write("a.py", "ONE\n")
         r.write("b.py", "ONE\n")
         r.gate([{"thread_id": "ask-901", "done": True}])
-        _, st, _ = self.landed(r, r.commit({"b.py": "uno\n"}))
-        self.assertEqual(st, {"ask-901": "raced"})
+        files, st, res = self.landed(r, r.commit({"b.py": "uno\n"}))
+        self.assertEqual((files, st), ({}, {"ask-901": "raced"}))
+        self.assertEqual({x["path"] for x in res["reverted"]}, {"a.py", "b.py"})
+
+    def test_a_held_back_asks_file_still_goes_in_for_another_threads_fix(self):
+        r = Repo({"a.py": "1\n", "b.py": "1\n"})
+        r.plan([node(1, "a.py", 1, fence("ONE\n"))], asks=[ask(1, "Use words")], files=["a.py", "b.py"], commits=PUSHED)
+        r.write("b.py", "ONE\n")
+        r.write("a.py", "ONE\nTWO\n")
+        r.gate([{"thread_id": "ask-901", "done": True}])
+        files, st, _ = self.landed(r, r.commit({"b.py": "uno\n"}))
+        self.assertEqual((set(files), st), ({"a.py"}, {"T1": "fixed", "ask-901": "raced"}))
 
 
 class Raced(unittest.TestCase):
@@ -1481,6 +1505,7 @@ class Raced(unittest.TestCase):
         self.assertEqual((counts["raced"], counts["left"], reply["resolve"]), (1, 0, False))
         self.assertTrue(reply["body"].startswith("🤖 Not landed yet: the branch moved"), reply["body"])
         self.assertNotIn("Left for the author", reply["body"])
+        self.assertIn("next run behind a review or a comment here", reply["body"])
         r = Repo({"a.py": "0\n1\n"})
         # An older head, a fence, and the fixer's own commit on top: still
         # taken, at the line GitHub gives now, and by an agent.
@@ -1614,12 +1639,14 @@ class CommitStep(unittest.TestCase):
         out, commit, tries, _, shas = self.step([])
         self.assertEqual((out, tries), ({"sha": "c" * 40}, shas))
         self.assertIn("Claude-Fixer-Lanes: mechanical", commit["message"]["body"])
+        self.assertNotIn("Claude-Fixer-Carried-Onto", commit["message"]["body"])
         self.assertIn("Co-Authored-By: Claude Sonnet", commit["message"]["body"])
 
     def test_a_moved_branch_gets_the_fix_on_its_new_head_with_its_own_change_kept(self):
         out, commit, tries, _, shas = self.step([{"a.txt": self.TEN.replace("9\n", "NINE\n")}])
         self.assertEqual(out, {"sha": "c" * 40})
         self.assertEqual(tries, shas)
+        self.assertIn(f"\nClaude-Fixer-Carried-Onto: {shas[-1]}\n", commit["message"]["body"])
         self.assertEqual(base64.b64decode(commit["fileChanges"]["additions"][0]["contents"]).decode(),
                          "ONE\n2\n3\n4\n5\n6\n7\n8\nNINE\n10\n")
 
