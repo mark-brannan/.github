@@ -1387,6 +1387,7 @@ jobs:
           FAMILY: ${{ needs.triage.outputs.family }}
           CODERS: ${{ needs.triage.outputs.coders }}
           FAMILY_WHY: ${{ needs.triage.outputs.family-why }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           d="BRIEF_$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -1448,6 +1449,12 @@ jobs:
           not push commits or edit files; you review, the author fixes.
           EOF
             fi
+            # The tool's default is the branch's newest commit, so a push made
+            # during the review would pin this commit's line numbers to it.
+            printf '\nPass `commit_id` as %s, the commit under review, on every inline comment; leave it out only if GitHub refuses it.\n' "$HEAD_SHA"
+            # `gh pr diff` shows the live head, so a push before it is read
+            # gives another commit's line numbers.
+            printf '\nRight after reading the diff, run `gh pr view --json headRefOid %s` (this checkout is on no branch, so the command needs the link). If it is not %s, a push landed and the line numbers may be another commit'"'"'s: put no suggestion fence in any inline comment, and quote the line each finding is about.\n' "$PR_URL" "$HEAD_SHA"
             if [ -n "$CALLER_PROMPT" ]; then
               printf '\nRepo brief from the caller (extra brief; it adds to the above, never replaces it):\n\n%s\n' "$CALLER_PROMPT"
             fi
@@ -2485,7 +2492,8 @@ jobs:
   # reply and no fix. A person's
   # top-level comment is an ask on the whole pull request (see the header),
   # routed the same way and answered in a comment. An [easy] or a
-  # person's ```suggestion fence is applied by script, a
+  # person's ```suggestion fence is applied by script (one that reads as a
+  # rewrite of other lines than its thread's goes to the lane's model), a
   # ```body-old / ```body-new pair replaces that exact text in the pull
   # request's body by script, the rest go to their lane's model, each allowed
   # to edit only the files its threads name, one lane to a file. The lanes
@@ -2497,15 +2505,22 @@ jobs:
   # pushed from the runner. Each thread gets one reply, with the sha or why
   # not. A thread the fixer fixed is then resolved, as the agent App; so is one
   # it is sure is moot or invalid, after a reply saying rejected and why; one
-  # it left stays open for the author. A branch that is behind
+  # it left stays open for the author. A file an agent left half done (one
+  # thread finished, another not) is put back and its finished threads alone
+  # go to one more agent pass, so they are not undone with the rest. A branch
+  # that is behind
   # its base is brought up to date first, so the fix commit is the last push
-  # and its checks are not cancelled by a merge landing after it.
+  # and its checks are not cancelled by a merge landing after it. A branch
+  # that moves before the commit lands gets the commit on its new head, twice
+  # at most; after that the reply leaves the thread to the next run.
   #
   # Runs only behind a review this run posted, and never on its own work: an
   # App-token commit fires `synchronize` (a `review:deep` label or
   # `followup-risky-only: false` lets that review post again), so plan takes
   # no bot's thread on a head whose message carries the fixer's
-  # `Claude-Fixer-Run:` trailer; a person's still goes. The trailer, not the
+  # `Claude-Fixer-Run:` trailer; a person's still goes, and so does a bot's
+  # when `Claude-Fixer-Carried-Onto:` is beside it: the fix then sits on a
+  # push no earlier review read. The trailer, not the
   # event's sender, is the guard: agent sessions
   # open and push pull requests as the same App, and a sender test skipped
   # every one of them (mark-brannan/claude#356).
@@ -2540,7 +2555,9 @@ jobs:
       always() && (inputs.pr-number != '' || needs.comment-gate.outputs.go == 'true' ||
         (needs.triage.result == 'success' && needs.review.result != 'cancelled'))
     runs-on: ubuntu-latest
-    timeout-minutes: 15  # stand-in until three runs are measured
+    # Stand-in until three runs are measured; past the agent steps' own
+    # limits together (3 + 5 + 5 + 3), or a slow run would lose its commit.
+    timeout-minutes: 20
     concurrency:
       # Split like the run group: a call with `pr-number` must not replace a
       # pending fixer holding the easy fixes for the author's newest push.
@@ -2576,27 +2593,42 @@ jobs:
         - Reject it, only when you are sure, from the file as it is, that
           the finding is moot (the file already does what it asks) or
           invalid (it is wrong about the file). Make no edit to that
-          file, for this or any other finding: an edit to a rejected
-          thread's file is undone and leaves every thread on that file
-          open. If another finding on the same file needs a fix, leave
+          file, for this or any other finding: with an edit to its file
+          a rejection does not count, and the thread stays open. If another finding on the same file needs a fix, leave
           this one instead of rejecting it.
         - Leave it, when the fix is unclear, touches another file, needs
           judgment, or you are not sure. A left thread stays open for a
           person; leaving is always safe.
-        Edit no other file; you cannot.
+        Edit no other file; you cannot. A finding whose line is null has no
+        line number to trust: find the place by its text, and leave the
+        finding if you cannot tell which place it means. One marked
+        `line_in_doubt` has a suggestion whose text reads closer to other
+        lines of the file than to its own. The line may be wrong, or right
+        with a neighbour that looks alike: decide between them by what the
+        finding says, never by likeness alone, and leave it if you cannot.
 
         A finding with `scope` and `paths` in place of a path and line is
         a person's comment on the whole pull request: do what it asks, in
         those files only. If it asks for no change (a note, thanks, an
         approval, a question), reject it with why "asks for no change".
-        Leaving it undoes every edit to its files, so leave it only when
-        you cannot do what it asks.
+        Leave it only when you cannot do what it asks.
 
         Then write your answers, as a JSON array, to the answer file with
         the Edit tool, one object per finding: {"thread_id": "...", "done": true}
         for a fix, {"thread_id": "...", "rejected": true, "why": "<one short line naming what in the file shows it>"}
         for a rejection, or {"thread_id": "...", "done": false, "why": "<one short line>"}
         to leave it.
+      # The careful lane reads this before the brief, and so does the second
+      # pass, whose files may be any lane's.
+      FIXER_BRIEF_PROSE: |
+        Some of these files are prose, and some may be governing
+        documents (CLAUDE.md, rules, ADRs, decisions, curia and design
+        docs). Keep the author's voice and the document's terms. On a
+        governing document, change only the words the finding names, and
+        only where what the rule requires, how compliance is judged and
+        what counts as done stay exactly as they are; a fix that would
+        change any of those, or that reads as undoing what the document
+        says the owner decided, is left, with why, for the author.
     steps:
       # With `pr-number`, or on a comment: there is no pull_request event, or
       # only the comment's, so the facts the
@@ -2892,7 +2924,7 @@ jobs:
               repository(owner: $owner, name: $name) {
                 pullRequest(number: $pr) {
                   reviewThreads(last: 100) {
-                    nodes { id isResolved path diffSide originalLine originalStartLine
+                    nodes { id isResolved path diffSide originalLine originalStartLine line startLine
                       comments(first: 50) { totalCount
                         nodes { databaseId url body authorAssociation author { login __typename } originalCommit { oid } } } } } } } }' \
             --jq '.data.repository.pullRequest.reviewThreads.nodes' > "$FIXER_DIR/threads.json"
@@ -2945,7 +2977,8 @@ jobs:
           for lane in easy mechanical careful; do
             jq --arg l "$lane" '[.[] | select(.status == "agent" and .lane == $l)] | group_by(.thread_id)
               | map(if .[0].ask then {thread_id: .[0].thread_id, scope: "the whole pull request", paths: map(.path), finding: .[0].body}
-                    else .[0] | {thread_id, path, line: .end, finding: .body} end)' \
+                    else .[0] | {thread_id, path, line: .end, finding: .body}
+                      + (if .line_in_doubt then {line_in_doubt: true} else {} end) end)' \
               "$FIXER_DIR/plan.json" > "$FIXER_DIR/tasks-$lane.json"
             echo '[]' > "$FIXER_DIR/agent-$lane.json"
             n=$(jq length "$FIXER_DIR/tasks-$lane.json")
@@ -3067,14 +3100,7 @@ jobs:
             Your findings are in ${{ env.FIXER_DIR }}/tasks-careful.json; your
             answer file is ${{ env.FIXER_DIR }}/agent-careful.json.
 
-            Some of these files are prose, and some may be governing
-            documents (CLAUDE.md, rules, ADRs, decisions, curia and design
-            docs). Keep the author's voice and the document's terms. On a
-            governing document, change only the words the finding names, and
-            only where what the rule requires, how compliance is judged and
-            what counts as done stay exactly as they are; a fix that would
-            change any of those, or that reads as undoing what the document
-            says the owner decided, is left, with why, for the author.
+            ${{ env.FIXER_BRIEF_PROSE }}
 
             ${{ env.FIXER_BRIEF }}
           claude_args: |
@@ -3107,6 +3133,75 @@ jobs:
           set -euo pipefail
           printf '%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" | sha256sum -c --quiet
           python3 "$SCRIPT" answers --dir "$FIXER_DIR" --out "$FIXER_DIR/agent.json"
+
+      # A file an agent edited, finishing some of its threads and not others,
+      # goes back to how the agent found it: whose edit was whose cannot be
+      # told. Its finished threads alone are then asked for again, once, all
+      # such files together, by the model of the highest lane among them.
+      - if: "!cancelled() && steps.plan.outputs.tasks > 0"
+        name: Put back the files left half done
+        id: second
+        env:
+          SCRIPT: ${{ steps.tools.outputs.script }}
+          SCRIPT_SHA: ${{ steps.plan.outputs.script-sha }}
+          PLAN_SHA: ${{ steps.plan.outputs.plan-sha }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" "$PLAN_SHA" "$FIXER_DIR/plan.json" | sha256sum -c --quiet
+          python3 "$SCRIPT" second --plan "$FIXER_DIR/plan.json" --agent "$FIXER_DIR/agent.json" --root . \
+            --out "$FIXER_DIR/second.json"
+          jq .tasks "$FIXER_DIR/second.json" > "$FIXER_DIR/tasks-second.json"
+          echo '[]' > "$FIXER_DIR/agent-second.json"
+          case "$(jq -r .lane "$FIXER_DIR/second.json")" in
+            careful) model=$FIXER_MODEL_CAREFUL effort=medium ;;
+            mechanical) model=$FIXER_MODEL_MECHANICAL effort=medium ;;
+            *) model=$FIXER_MODEL effort=low ;;
+          esac
+          tools=$(jq -r --arg ans "$FIXER_DIR/agent-second.json" \
+            '[.files | keys[] | "Edit(/\(.))"] + ["Edit(/\($ans))"] | join(",")' "$FIXER_DIR/second.json")
+          {
+            echo "tasks=$(jq length "$FIXER_DIR/tasks-second.json")"
+            echo "sha=$(sha256sum "$FIXER_DIR/second.json" | cut -d' ' -f1)"
+            echo "model=$model"
+            echo "effort=$effort"
+            echo "edit-tools=$tools"
+          } >> "$GITHUB_OUTPUT"
+          jq -r '.files | to_entries[] | "::notice::second pass on \(.key) for \(.value | length) finished thread(s)"' "$FIXER_DIR/second.json"
+
+      - if: steps.second.outputs.tasks > 0
+        id: agent-second
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        env:
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          allowed_bots: mergify[bot],mark-brannan-release-please[bot],claude[bot],mark-brannan-agent[bot],${{ inputs.allowed-bots }}
+          prompt: |
+            Your findings are in ${{ env.FIXER_DIR }}/tasks-second.json; your
+            answer file is ${{ env.FIXER_DIR }}/agent-second.json.
+
+            ${{ env.FIXER_BRIEF_PROSE }}
+
+            ${{ env.FIXER_BRIEF }}
+          claude_args: |
+            --model ${{ steps.second.outputs.model }} --effort ${{ steps.second.outputs.effort }}
+            --permission-mode default
+            --setting-sources user --strict-mcp-config
+            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/**),Glob,Grep,${{ steps.second.outputs.edit-tools }}"
+            --disallowedTools "Read(//proc/**),Read(./.git/**)"
+
+      - if: always() && steps.agent-second.outputs.execution_file != ''
+        name: Record the cost of the second pass
+        uses: mark-brannan/.github/.github/actions/headless-run-cost@main
+        with:
+          execution-file: ${{ steps.agent-second.outputs.execution_file }}
+          what: claude-fixer
+          model: ${{ steps.second.outputs.model }}
+          pr: ${{ env.PR }}
+          fields: '{"head_sha":"${{ steps.target.outputs.head-sha || github.event.pull_request.head.sha }}","lane":"second"}'
 
       # Minted only now, after the agent, so nothing the agent's run touched
       # ever held it. Only what the steps below use: contents for the merge
@@ -3186,13 +3281,14 @@ jobs:
       # Merely behind: bring it up to date before the fix commit, a signed
       # merge by the same App, so the fix is the last push and nothing lands
       # after it to cancel its checks. A conflict is not resolved here; it goes
-      # in the replies. The gate runs once, here, with the paths the update will
-      # bring in (the base's changes since the merge-base, both sides of a
-      # rename) already in moved.txt, and the update happens only when the gate
-      # would commit something: a merge with no fix behind it would only start
-      # another review. The commit step reads this gate.json. The API answers
-      # 202 and merges later, so wait for the head to move. When the changed
-      # paths cannot be told, `skip` says why and nothing is committed.
+      # in the replies. The gate runs once, here, and the update happens only
+      # when the gate would commit something: a merge with no fix behind it
+      # would only start another review. The commit step reads this gate.json
+      # and carries its files onto whatever head the branch then has. The API
+      # answers 202 and merges later, so wait for the head to move. While that
+      # merge is in flight nothing is committed, since it could land over the
+      # commit; the fixes wait for the next run behind a posted review or a
+      # comment, which the merge's own run may not be (the content is the same).
       - if: "!cancelled() && steps.plan.outcome == 'success' && steps.plan.outputs.threads > 0"
         name: Gate the fixes and update the branch if it is behind
         id: update
@@ -3200,25 +3296,24 @@ jobs:
           SCRIPT: ${{ steps.tools.outputs.script }}
           SCRIPT_SHA: ${{ steps.plan.outputs.script-sha }}
           PLAN_SHA: ${{ steps.plan.outputs.plan-sha }}
+          SECOND_SHA: ${{ steps.second.outputs.sha }}
           GH_TOKEN: ${{ steps.token.outputs.token }}
           MERGED: ${{ steps.resolved.outputs.ok }}
           MERGED_HEAD: ${{ steps.push.outputs.head }}
           PUSH_FAILURE: ${{ steps.push.outputs.failure || 'the push step did not finish' }}
         run: |
           set -uo pipefail
-          : > "$FIXER_DIR/moved.txt"
-          if ! printf '%s  %s\n%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" "$PLAN_SHA" "$FIXER_DIR/plan.json" | sha256sum -c --quiet; then
+          if ! { printf '%s  %s\n%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" "$PLAN_SHA" "$FIXER_DIR/plan.json"
+                 [ -z "$SECOND_SHA" ] || printf '%s  %s\n' "$SECOND_SHA" "$FIXER_DIR/second.json"; } | sha256sum -c --quiet; then
             echo "skip=the fixer script or plan changed after the plan step" >> "$GITHUB_OUTPUT"
             echo "::error::fixer.py or plan.json changed after the plan step; nothing committed"
             exit 1
           fi
           base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.base.ref')
           behind=0
-          # Merged in the checkout already: the merge changed these paths, and
-          # the branch is not behind. Kept files are the same on both heads.
+          # Merged in the checkout already: the branch is not behind.
           if [ "$MERGED" = true ]; then
             mergeable=merged
-            cp "$FIXER_DIR/merge-moved.txt" "$FIXER_DIR/moved.txt"
           else
             for _ in 1 2 3 4 5; do
               mergeable=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.mergeable') || mergeable=null
@@ -3226,26 +3321,11 @@ jobs:
               sleep 3
             done
           fi
-          # What the update would bring in: the base's changes since the merge-base.
-          if [ "$mergeable" = merged ]; then
-            :
-          elif [ "$mergeable" != false ] && cmp=$(gh api "repos/$GITHUB_REPOSITORY/compare/$HEAD_SHA...$base"); then
-            behind=$(jq '.ahead_by' <<<"$cmp")
-            if [ "$behind" -gt 0 ]; then
-              # The compare endpoint lists at most 300 files: a full page is unknown.
-              if [ "$(jq '.files | length' <<<"$cmp")" -lt 300 ]; then
-                jq -r '.files[] | .filename, (.previous_filename // empty)' <<<"$cmp" > "$FIXER_DIR/moved.txt"
-              else
-                echo "::warning::could not list what the update would change; nothing committed"
-                echo "skip=could not tell what the branch update would change, so no fix was committed" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-            fi
-          elif [ "$mergeable" != false ]; then
-            behind=unknown
+          if [ "$mergeable" != merged ] && [ "$mergeable" != false ]; then
+            behind=$(gh api "repos/$GITHUB_REPOSITORY/compare/$HEAD_SHA...$base" --jq '.ahead_by') || behind=unknown
           fi
           python3 "$SCRIPT" gate --plan "$FIXER_DIR/plan.json" --agent "$FIXER_DIR/agent.json" --root . \
-            --moved "$FIXER_DIR/moved.txt" --out "$FIXER_DIR/gate.json" || true
+            --second "$FIXER_DIR/second.json" --second-agent "$FIXER_DIR/agent-second.json" --out "$FIXER_DIR/gate.json" || true
           if [ "$mergeable" = merged ]; then
             if [ -n "$MERGED_HEAD" ]; then
               echo "head=$MERGED_HEAD" >> "$GITHUB_OUTPUT"
@@ -3270,7 +3350,8 @@ jobs:
               done
               if [ "$new" = "$HEAD_SHA" ]; then
                 echo "::warning::update-branch did not land in time; nothing committed"
-                echo "skip=the branch update was accepted but had not landed yet, so no fix was committed" >> "$GITHUB_OUTPUT"
+                echo "skip=the branch update was accepted but had not landed yet" >> "$GITHUB_OUTPUT"
+                echo "skip-raced=true" >> "$GITHUB_OUTPUT"
               else
                 echo "head=$new" >> "$GITHUB_OUTPUT"
                 echo "note=Branch brought up to date with $base before the fix." >> "$GITHUB_OUTPUT"
@@ -3283,10 +3364,14 @@ jobs:
       # Runs whatever the agent did, so a failed agent never costs the
       # suggestion fixes; an agent thread with no answer is `left`.
       # The check on what is actually in the tree: every change a taken thread
-      # does not name, or that the base branch changed in the update step, is
-      # reverted by the gate and never reaches the commit. createCommitOnBranch makes
-      # one signed commit on the head the update step left (expectedHeadOid), so
-      # a push in between fails the commit rather than overwriting it.
+      # does not name is reverted by the gate and never reaches the commit.
+      # createCommitOnBranch makes one signed commit on the head the update
+      # step left (expectedHeadOid), so a push in between fails the commit
+      # rather than overwriting it; the step then tries again on the new
+      # head, twice at most, with no agent. The commit carries whole files, so
+      # each try first carries the fixes onto the head it names (fixer.py
+      # `land`): a file that head changed is merged three ways, and a fix on
+      # the same lines is held back, its thread left to the next run.
       - if: "!cancelled() && steps.plan.outcome == 'success' && steps.plan.outputs.threads > 0"
         name: Commit the fixes
         id: commit
@@ -3294,18 +3379,22 @@ jobs:
           SCRIPT: ${{ steps.tools.outputs.script }}
           SCRIPT_SHA: ${{ steps.plan.outputs.script-sha }}
           PLAN_SHA: ${{ steps.plan.outputs.plan-sha }}
+          SECOND_SHA: ${{ steps.second.outputs.sha }}
           GH_TOKEN: ${{ steps.token.outputs.token }}
           BRANCH: ${{ steps.target.outputs.head-ref || github.event.pull_request.head.ref }}
           TARGET_SHA: ${{ steps.update.outputs.head || steps.target.outputs.head-sha || github.event.pull_request.head.sha }}
-          AGENT_RAN: ${{ steps.agent.outputs.execution_file != '' || steps.agent-mechanical.outputs.execution_file != '' || steps.agent-careful.outputs.execution_file != '' }}
+          AGENT_RAN: ${{ steps.agent.outputs.execution_file != '' || steps.agent-mechanical.outputs.execution_file != '' || steps.agent-careful.outputs.execution_file != '' || steps.agent-second.outputs.execution_file != '' }}
           SKIP: ${{ steps.update.outputs.skip }}
+          SKIP_RACED: ${{ steps.update.outputs.skip-raced }}
         run: |
           set -euo pipefail
           if [ -n "$SKIP" ]; then
             echo "failure=$SKIP" >> "$GITHUB_OUTPUT"
+            [ -z "${SKIP_RACED:-}" ] || echo "raced=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if ! printf '%s  %s\n%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" "$PLAN_SHA" "$FIXER_DIR/plan.json" | sha256sum -c --quiet; then
+          if ! { printf '%s  %s\n%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" "$PLAN_SHA" "$FIXER_DIR/plan.json"
+                 [ -z "$SECOND_SHA" ] || printf '%s  %s\n' "$SECOND_SHA" "$FIXER_DIR/second.json"; } | sha256sum -c --quiet; then
             echo "failure=the fixer script or plan changed after the plan step" >> "$GITHUB_OUTPUT"
             echo "::error::fixer.py or plan.json changed after the plan step; nothing committed"
             exit 1
@@ -3314,54 +3403,93 @@ jobs:
           # the first one changed. Run it here only when that step did not get there.
           [ -f "$FIXER_DIR/gate.json" ] || python3 "$SCRIPT" gate \
             --plan "$FIXER_DIR/plan.json" --agent "$FIXER_DIR/agent.json" --root . \
-            --moved "$FIXER_DIR/moved.txt" --out "$FIXER_DIR/gate.json"
-          jq -r '.reverted[] | "::notice::reverted \(.path): \(.why)"' "$FIXER_DIR/gate.json"
-          n=$(jq '.additions | length' "$FIXER_DIR/gate.json")
-          if [ "$n" -eq 0 ]; then
-            echo "failure=nothing to commit" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          fixed=$(jq '[.threads[] | select(.status == "fixed")] | length' "$FIXER_DIR/gate.json")
-          body=$(jq -r '.threads[] | select(.status == "fixed") | "- \(.url)"' "$FIXER_DIR/gate.json")
-          # The run trailer is how a later run knows this head is the fixer's
-          # own; the lanes trailer is what fixer.py's round cap counts.
-          lanes=$(jq -r '[.threads[] | select(.status == "fixed" and .how == "agent") | .lane // "easy"] | unique | join(",")' "$FIXER_DIR/gate.json")
-          body=$(printf '%s\n\nClaude-Fixer-Run: %s\nClaude-Fixer-Lanes: %s' "$body" "$GITHUB_RUN_ID" "$lanes")
-          for lane in $(jq -r '[.threads[] | select(.how == "agent") | .lane] | unique | .[]' "$FIXER_DIR/gate.json"); do
-            case "$lane" in
-              mechanical) who="Claude Sonnet 5.5" ;;
-              careful) who="Claude Opus 5.5" ;;
-              *) who="Claude Haiku 5.5" ;;
-            esac
-            body=$(printf '%s\nCo-Authored-By: %s <noreply@anthropic.com>' "$body" "$who")
-          done
-          jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$BRANCH" --arg head "$TARGET_SHA" \
-            --arg headline "fix: apply $fixed review finding(s)" --arg body "$body" \
-            --slurpfile g "$FIXER_DIR/gate.json" '{
-              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
-              variables: {input: {
-                branch: {repositoryNameWithOwner: $repo, branchName: $branch},
-                expectedHeadOid: $head,
-                message: {headline: $headline, body: $body},
-                fileChanges: {additions: $g[0].additions}}}}' > "$FIXER_DIR/commit.json"
-          if ! out=$(gh api graphql --input "$FIXER_DIR/commit.json" 2>&1); then
+            --second "$FIXER_DIR/second.json" --second-agent "$FIXER_DIR/agent-second.json" --out "$FIXER_DIR/gate.json"
+          cp "$FIXER_DIR/gate.json" "$FIXER_DIR/gated.json"
+          # A head the checkout does not hold is fetched, the token in this one
+          # git's environment only.
+          fetch() {
+            git cat-file -e "$1^{commit}" 2>/dev/null && return
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+              git -c core.hooksPath=/dev/null fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$1"
+          }
+          target=$TARGET_SHA
+          why="the branch moved while the fixer worked"
+          for try in 1 2 3; do
+            if ! fetch "$target"; then
+              why="the branch moved and its new head could not be read"
+              break
+            fi
+            python3 "$SCRIPT" land --gate "$FIXER_DIR/gated.json" --root . --onto "$target" --out "$FIXER_DIR/gate.json"
+            jq -r '.reverted[] | "::notice::not committed: \(.path): \(.why)"' "$FIXER_DIR/gate.json"
+            if [ "$(jq '.additions | length' "$FIXER_DIR/gate.json")" -eq 0 ]; then
+              echo "failure=nothing to commit" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            fixed=$(jq '[.threads[] | select(.status == "fixed")] | length' "$FIXER_DIR/gate.json")
+            body=$(jq -r '.threads[] | select(.status == "fixed") | "- \(.url)"' "$FIXER_DIR/gate.json")
+            # The run trailer is how a later run knows this head is the fixer's
+            # own; the lanes trailer is what fixer.py's round cap counts.
+            lanes=$(jq -r '[.threads[] | select(.status == "fixed" and .how == "agent") | .lane // "easy"] | unique | join(",")' "$FIXER_DIR/gate.json")
+            body=$(printf '%s\n\nClaude-Fixer-Run: %s\nClaude-Fixer-Lanes: %s' "$body" "$GITHUB_RUN_ID" "$lanes")
+            # Carried onto a push this run's review did not read: the next
+            # run's findings on it are not findings on the fixer's own work.
+            [ "$target" = "$TARGET_SHA" ] || body=$(printf '%s\nClaude-Fixer-Carried-Onto: %s' "$body" "$target")
+            for lane in $(jq -r '[.threads[] | select(.status == "fixed" and .how == "agent") | .lane] | unique | .[]' "$FIXER_DIR/gate.json"); do
+              case "$lane" in
+                mechanical) who="Claude Sonnet 5.5" ;;
+                careful) who="Claude Opus 5.5" ;;
+                *) who="Claude Haiku 5.5" ;;
+              esac
+              body=$(printf '%s\nCo-Authored-By: %s <noreply@anthropic.com>' "$body" "$who")
+            done
+            jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$BRANCH" --arg head "$target" \
+              --arg headline "fix: apply $fixed review finding(s)" --arg body "$body" \
+              --slurpfile g "$FIXER_DIR/gate.json" '{
+                query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+                variables: {input: {
+                  branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+                  expectedHeadOid: $head,
+                  message: {headline: $headline, body: $body},
+                  fileChanges: {additions: $g[0].additions}}}}' > "$FIXER_DIR/commit.json"
+            if out=$(gh api graphql --input "$FIXER_DIR/commit.json" 2>&1); then
+              sha=$(jq -r '.data.createCommitOnBranch.commit.oid // empty' <<<"$out")
+              [ -n "$sha" ] || { echo "failure=no commit came back" >> "$GITHUB_OUTPUT"; echo "::error::no commit came back: $out"; exit 1; }
+              echo "sha=$sha" >> "$GITHUB_OUTPUT"
+              echo "::notice::committed $sha ($fixed fix(es), try $try); agent ran: $AGENT_RAN"
+              exit 0
+            fi
             case "$out" in
-              *workflow*)
-                why="GitHub refused a change under .github/workflows/; grant mark-brannan-agent the Workflows permission" ;;
-              *"not accessible by integration"*|*FORBIDDEN*|*"403"*)
-                why="the agent App's token cannot write contents here; grant mark-brannan-agent Contents: write" ;;
-              *"Expected branch to point to"*|*STALE_DATA*)
-                why="the branch moved after the review read it" ;;
-              *) why="createCommitOnBranch failed" ;;
+              *"Expected branch to point to"*|*STALE_DATA*) ;;
+              *)
+                case "$out" in
+                  *workflow*)
+                    failed="GitHub refused a change under .github/workflows/; grant mark-brannan-agent the Workflows permission" ;;
+                  *"not accessible by integration"*|*FORBIDDEN*|*"403"*)
+                    failed="the agent App's token cannot write contents here; grant mark-brannan-agent Contents: write" ;;
+                  *) failed="createCommitOnBranch failed" ;;
+                esac
+                echo "failure=$failed" >> "$GITHUB_OUTPUT"
+                echo "::error::$failed: $out"
+                exit 1 ;;
             esac
-            echo "failure=$why" >> "$GITHUB_OUTPUT"
-            echo "::error::$why: $out"
-            exit 1
-          fi
-          sha=$(jq -r '.data.createCommitOnBranch.commit.oid // empty' <<<"$out")
-          [ -n "$sha" ] || { echo "failure=no commit came back" >> "$GITHUB_OUTPUT"; echo "::error::no commit came back: $out"; exit 1; }
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "::notice::committed $sha ($fixed fix(es)); agent ran: $AGENT_RAN"
+            echo "::notice::the branch moved past $target (try $try)"
+            [ "$try" -lt 3 ] || break
+            # The pull request can name the old head for a moment after a push.
+            new=$target
+            for _ in 1 2 3 4 5; do
+              new=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.head.sha') || new=$target
+              [ "$new" != "$target" ] && break
+              sleep 2
+            done
+            [ "$new" != "$target" ] || break
+            target=$new
+          done
+          # Only the race stopped it: the replies leave every fix to the next run.
+          cp "$FIXER_DIR/gated.json" "$FIXER_DIR/gate.json"
+          echo "raced=true" >> "$GITHUB_OUTPUT"
+          echo "failure=$why" >> "$GITHUB_OUTPUT"
+          echo "::warning::$why; nothing committed"
 
       # The body's `Head:` line names the branch's last push; after the
       # fixer's own (the fix commit, the branch update or the merge, the last
@@ -3409,17 +3537,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.commit.outputs.sha }}
           FAILURE: ${{ steps.commit.outputs.failure || 'the commit step did not finish' }}
+          RACED: ${{ steps.commit.outputs.raced }}
           NOTE: ${{ steps.update.outputs.note }}
           BODY_FAILURE: ${{ steps.plan.outputs.body-failure }}
           APP_TOKEN: ${{ steps.token.outputs.token }}
-          LANE_OUTCOMES: easy=${{ steps.agent.outcome }} mechanical=${{ steps.agent-mechanical.outcome }} careful=${{ steps.agent-careful.outcome }}
+          LANE_OUTCOMES: easy=${{ steps.agent.outcome }} mechanical=${{ steps.agent-mechanical.outcome }} careful=${{ steps.agent-careful.outcome }} second=${{ steps.agent-second.outcome }}
         run: |
           set -euo pipefail
           printf '%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" | sha256sum -c --quiet
           # Without a gate file (the commit step died early) every thread is
           # reported from the plan.
           [ -f "$FIXER_DIR/gate.json" ] || jq '{threads: ., additions: [], reverted: []}' "$FIXER_DIR/plan.json" > "$FIXER_DIR/gate.json"
-          python3 "$SCRIPT" report --gate "$FIXER_DIR/gate.json" --sha "${SHA:-}" --failure "$FAILURE" \
+          python3 "$SCRIPT" report --gate "$FIXER_DIR/gate.json" --sha "${SHA:-}" --failure "$FAILURE" ${RACED:+--raced} \
             --note "${NOTE:-}" --body-failure "${BODY_FAILURE:-}" --sign "🤖 claude-fixer · $FIXER_MODEL · low · run $GITHUB_RUN_ID" \
             --signs "$(jq -n --arg run "$GITHUB_RUN_ID" --arg e "$FIXER_MODEL" --arg m "$FIXER_MODEL_MECHANICAL" --arg c "$FIXER_MODEL_CAREFUL" \
               '{easy: "🤖 claude-fixer · \($e) · low · run \($run)", mechanical: "🤖 claude-fixer · \($m) · medium · run \($run)",
