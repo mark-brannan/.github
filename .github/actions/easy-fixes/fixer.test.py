@@ -627,6 +627,57 @@ class Workflow(unittest.TestCase):
         self.assertIn('[ -f "$FIXER_DIR/gate.json" ] || python3 "$SCRIPT" gate', wf[commit:])
 
 
+class ReviewCap(unittest.TestCase):
+    """A review on the agent App's token counts toward max-reviews: the
+    workflow's own posted step marks its summary, triage's own filter counts."""
+    GH = """#!/usr/bin/env python3
+import json, os, subprocess, sys
+a, store = sys.argv[1:], os.environ["STORE"]
+comments = json.load(open(store))
+path = next(x for x in a if x.startswith("repos/"))
+if path.endswith("/comments") and "/issues/comments/" not in path:
+    out = comments
+else:
+    out = next(c for c in comments if c["id"] == int(path.rsplit("/", 1)[1]))
+    if "PATCH" in a:
+        out["body"] = a[a.index("-f") + 1].removeprefix("body=")
+        json.dump(comments, open(store, "w"))
+if "--jq" in a:
+    sys.stdout.write(subprocess.run(["jq", "-r", a[a.index("--jq") + 1]], input=json.dumps(out),
+                                    capture_output=True, text=True, check=True).stdout)
+"""
+
+    def test_only_the_marked_app_summary_counts(self):
+        import yaml
+        jobs = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())["jobs"]
+        step = next(s for s in jobs["review"]["steps"] if s.get("id") == "posted")
+        triage = next(s["run"] for s in jobs["triage"]["steps"] if s.get("id") == "triage")
+        count = triage[triage.index("reviews=$(jq"):].split("|| reviews=unknown")[0]
+        app = {"login": "mark-brannan-agent[bot]"}
+        d = Path(tempfile.mkdtemp())
+        store, execution, gh = d / "comments.json", d / "exec.json", d / "gh"
+        store.write_text(json.dumps([
+            {"id": 11, "user": app, "body": "## Review\nsummary", "created_at": "2026-01-02T00:00:00Z"},
+            {"id": 12, "user": app, "body": "a session's reply", "created_at": "2026-01-02T00:00:00Z"}]))
+        execution.write_text(json.dumps([
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "u1", "name": "Bash", "input": {"command": "gh pr comment 1 --body-file -"}}]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "u1", "content": "https://github.com/o/r/pull/1#issuecomment-11"}]}}]))
+        gh.write_text(self.GH)
+        gh.chmod(0o755)
+        env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "STORE": str(store), "EXEC": str(execution),
+               "REVIEWER": app["login"], "SINCE": "2026-01-01T00:00:00Z", "PR": "1", "GITHUB_OUTPUT": str(d / "out"),
+               "POSTS": step["env"]["POSTS"], "REFUSALS": step["env"]["REFUSALS"]}
+        run = step["run"].replace("${{ github.repository }}", "o/r")
+        got = subprocess.run(["bash", "-e", "-c", run], capture_output=True, text=True, env=env)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertNotIn("::warning::", got.stdout)
+        got = subprocess.run(["bash", "-c", f'comments=$(jq -c "[.]" "$STORE"); {count}; echo "$reviews"'],
+                             capture_output=True, text=True, env=env)
+        self.assertEqual(got.stdout.strip(), "1", got.stderr)
+
+
 def g(root, *args):
     return subprocess.run(["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t",
                            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],

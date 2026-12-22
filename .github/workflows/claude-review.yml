@@ -202,7 +202,8 @@ name: Claude PR Review
 # and read by nothing.
 #
 # Whatever the tier, a pull request gets at most `max-reviews` runs, counted
-# by the bot's comments on it; past that every push is skipped as `cap`, the
+# by the bot's comments on it and the marked summaries of reviews that ran on
+# the agent App's token; past that every push is skipped as `cap`, the
 # `review:deep` label included. A count that fails leaves the cap unenforced
 # for that run. While arete-check's not yet holds the pull request, a push
 # the cap skips still runs arete-check alone, so the
@@ -528,11 +529,15 @@ jobs:
           # The bot's comments on this PR: one per review run, plus any reply
           # to an @claude mention, so the count errs toward fewer reviews. A check's
           # brief comment (its hidden claude-review-check marker) is not a review.
+          # A review on the agent App's token posts as that App, which agent
+          # sessions comment as too, so only its summaries the `posted` step
+          # marked count.
           # Fetched once; the arete re-read below reads the same list.
           comments=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --slurp) || comments=
           reviews=unknown
           if [ -n "$comments" ]; then
-            reviews=$(jq '[.[][] | select(.user.login == "claude[bot]" and (.body | startswith("<!-- claude-review-check:") | not))] | length' <<<"$comments") || reviews=unknown
+            reviews=$(jq '[.[][] | select((.user.login == "claude[bot]" and (.body | startswith("<!-- claude-review-check:") | not))
+              or (.user.login == "mark-brannan-agent[bot]" and (.body | rtrimstr("\n") | endswith("<!-- claude-review-summary -->"))))] | length' <<<"$comments") || reviews=unknown
           fi
           mb=$(git merge-base "origin/$BASE" HEAD)
           # The risky class, reported for the metrics:
@@ -1617,6 +1622,14 @@ jobs:
           WORKFLOW_REF: ${{ github.workflow_ref }}
           # Whose summary to count: the agent App's when the review ran on its token.
           REVIEWER: ${{ steps.ownkey.outputs.token != '' && 'mark-brannan-agent[bot]' || 'claude[bot]' }}
+          POSTS: |
+            ([.[] | select(.type == "assistant") | .message.content[]?
+              | select(.type == "tool_use" and .name == "Bash" and ((.input.command // "") | test("gh +pr +comment"))) | .id]) as $posts
+            | .[] | select(.type == "user") | .message.content[]?
+            | select(type == "object" and .type == "tool_result" and .is_error != true)
+            | select(.tool_use_id as $i | $posts | index($i))
+            | .content | if type == "array" then map(.text? // "") | join(" ") else tostring end
+            | scan("#issuecomment-([0-9]+)") | .[0]
           REFUSALS: |
             ([.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use")
               | {key: .id, value: {name, input}}] | from_entries) as $calls
@@ -1640,6 +1653,22 @@ jobs:
             refusals=$(jq -r "$REFUSALS" "$EXEC" 2>/dev/null) || { refusals=""; echo "::warning::the session's execution file could not be read for refusals"; }
           fi
           echo "posted=$([ "$n" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          # Mark the summary this session posted as the App, for triage's cap;
+          # its id is in what its `gh pr comment` call printed. A failure here
+          # leaves that review uncounted, never fails the review.
+          if [ "$n" -gt 0 ] && [ "$REVIEWER" = 'mark-brannan-agent[bot]' ]; then
+            marker='<!-- claude-review-summary -->'
+            ids=$(jq -r "$POSTS" "$EXEC" 2>/dev/null) || ids=""
+            marked=0
+            for id in $ids; do
+              body=$(gh api "repos/${{ github.repository }}/issues/comments/$id" \
+                       --jq "select(.user.login == \"$REVIEWER\") | .body") && [ -n "$body" ] \
+                && gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$id" \
+                     -f body="$body"$'\n\n'"$marker" >/dev/null \
+                && marked=$((marked + 1))
+            done
+            [ "$marked" -gt 0 ] || echo "::warning::could not mark this run's summary, so max-reviews will not count this review"
+          fi
           if [ "$n" -gt 0 ]; then
             [ -z "$refusals" ] || printf '%s\n' "$refusals" | sed 's/^/::notice::a refused post was rewritten and landed -- /'
             exit 0
