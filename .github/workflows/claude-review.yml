@@ -337,7 +337,7 @@ on:
         type: string
         default: ''
       followup-risky-only:
-        description: Retired; read by nothing. A path never decides whether a push is reviewed; still accepted so callers that pass it keep working
+        description: Retired; read by nothing. Which paths a later push touches never decides whether it is reviewed; still accepted so callers that pass it keep working
         required: false
         type: boolean
         default: true
@@ -3596,7 +3596,7 @@ jobs:
           path: headless-run.jsonl
           overwrite: true
 
-      # The content and head are recorded as reviewed only once the whole
+      # The content is recorded as reviewed only once the whole
       # chain has landed: the review posted, the checks job did not fail (a
       # report that could not be pushed fails its step) and arete-check left
       # a readable recommendation. A failed artifact upload above does not
