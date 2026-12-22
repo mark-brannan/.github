@@ -131,9 +131,9 @@ TRUSTED_PEOPLE = {"OWNER", "MEMBER", "COLLABORATOR"}
 # from the API (`collaborators/<login>/permission`) and passes the writers in.
 WRITE_ROLES = {"admin", "maintain", "write"}
 # The owner's call: `[decide]`, critical-review's `[judgment]` tag, or the
-# `Judgment (<which>):` opening claude-review.yml's brief asks for. The last
-# two count only where a finding opens, so one quoting them is still fixed.
-DECIDE = re.compile(r"\[decide\]|^(?:🤖|\s|\*)*(?:\[\w+\][\s*]*)*(?:\[judgment\]|judgment\s+\()", re.I)
+# `Judgment (<which>):` opening claude-review.yml's brief asks for, each only
+# where a finding opens, so one quoting them is still fixed.
+DECIDE = re.compile(r"^(?:🤖|\s|\*)*(?:\[\w+\][\s*]*)*(?:\[(?:decide|judgment)\]|judgment\s*\()", re.I)
 BLOCKER = re.compile(r"^\s*(?:🤖\s*)?\[blocker\]")
 # The governing-document class: claude-review.yml's design_path and the
 # claude repo's mixed-loops design set, as fnmatch globs (`*` crosses `/`).
