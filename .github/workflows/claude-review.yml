@@ -2384,8 +2384,8 @@ jobs:
   # Whether a comment or a review starts the fixer, decided here, outside the
   # fixer's concurrency group: there a burst of events that would skip could
   # cancel the pending fixer that does the work. The `if` passes only what can
-  # add work: a new thread (not a reply), a person's review with a body, a
-  # person's top-level comment that is not an agent's signed note (🤖). The first step drops any author who is
+  # add work: a new thread (not a reply), and a person's review body or
+  # top-level comment that is not an agent's signed note (🤖). The first step drops any author who is
   # not a trusted source (fixer.py `trusted`), without a reply. A new thread or
   # review goes while no review run of this head is in flight; one posted while
   # it runs is that run's fixer's, and taken here, a fix committed after the
@@ -2401,7 +2401,8 @@ jobs:
         (github.event_name == 'pull_request_review_comment' && github.event.action == 'created' &&
          !github.event.comment.in_reply_to_id) ||
         (github.event_name == 'pull_request_review' && github.event.action == 'submitted' &&
-         github.event.review.user.type == 'User' && github.event.review.body) ||
+         github.event.review.user.type == 'User' && github.event.review.body &&
+         !contains(github.event.review.body, '🤖')) ||
         (github.event_name == 'issue_comment' && github.event.action == 'created' &&
          github.event.issue.pull_request && github.event.comment.user.type == 'User' &&
          !contains(github.event.comment.body, '🤖')))
@@ -2488,7 +2489,7 @@ jobs:
   # and fixer.py routes each to a lane: [easy] (critical-review's "Easy."
   # paragraph) to Haiku; any other finding on code to Sonnet; prose, a
   # [blocker], or any finding on a governing document to Opus, told to keep
-  # what a rule requires as it is; a [decide] finding to the owner, with no
+  # what a rule requires as it is; a [decide] or judgment finding to the owner, with no
   # reply and no fix. A person's
   # top-level comment is an ask on the whole pull request (see the header),
   # routed the same way and answered in a comment. An [easy] or a
@@ -2574,7 +2575,7 @@ jobs:
       COMMENT: ${{ inputs.pr-number == '' && (github.event_name == 'issue_comment' || startsWith(github.event_name, 'pull_request_review')) }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       # One model per lane (fixer.py): [easy], the rest of the code, and prose,
-      # blockers and a person's finding on a governing document.
+      # blockers and any finding on a governing document.
       FIXER_MODEL: claude-haiku-5-5
       FIXER_MODEL_MECHANICAL: claude-sonnet-5-5
       FIXER_MODEL_CAREFUL: claude-opus-5-5
@@ -3037,8 +3038,8 @@ jobs:
             --model ${{ env.FIXER_MODEL }} --effort low
             --permission-mode default
             --setting-sources user --strict-mcp-config
-            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/**),Glob,Grep,${{ steps.plan.outputs.edit-tools-easy }}"
-            --disallowedTools "Read(//proc/**),Read(./.git/**)"
+            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/tasks-easy.json),Read(/${{ env.FIXER_DIR }}/agent-easy.json),Glob,Grep,${{ steps.plan.outputs.edit-tools-easy }}"
+            --disallowedTools "Read(//proc/**),Read(./.git/**),Read(/${{ env.FIXER_DIR }}/threads.json),Read(/${{ env.FIXER_DIR }}/asks.json)"
 
       # Recorded now: every lane's run writes the same execution file.
       - if: always() && steps.agent.outputs.execution_file != ''
@@ -3071,8 +3072,8 @@ jobs:
             --model ${{ env.FIXER_MODEL_MECHANICAL }} --effort medium
             --permission-mode default
             --setting-sources user --strict-mcp-config
-            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/**),Glob,Grep,${{ steps.plan.outputs.edit-tools-mechanical }}"
-            --disallowedTools "Read(//proc/**),Read(./.git/**)"
+            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/tasks-mechanical.json),Read(/${{ env.FIXER_DIR }}/agent-mechanical.json),Glob,Grep,${{ steps.plan.outputs.edit-tools-mechanical }}"
+            --disallowedTools "Read(//proc/**),Read(./.git/**),Read(/${{ env.FIXER_DIR }}/threads.json),Read(/${{ env.FIXER_DIR }}/asks.json)"
 
       # Recorded now: every lane's run writes the same execution file.
       - if: always() && steps.agent-mechanical.outputs.execution_file != ''
@@ -3107,8 +3108,8 @@ jobs:
             --model ${{ env.FIXER_MODEL_CAREFUL }} --effort medium
             --permission-mode default
             --setting-sources user --strict-mcp-config
-            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/**),Glob,Grep,${{ steps.plan.outputs.edit-tools-careful }}"
-            --disallowedTools "Read(//proc/**),Read(./.git/**)"
+            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/tasks-careful.json),Read(/${{ env.FIXER_DIR }}/agent-careful.json),Glob,Grep,${{ steps.plan.outputs.edit-tools-careful }}"
+            --disallowedTools "Read(//proc/**),Read(./.git/**),Read(/${{ env.FIXER_DIR }}/threads.json),Read(/${{ env.FIXER_DIR }}/asks.json)"
 
       # The lanes' answers as the one list the gate reads, each lane's kept
       # only for the threads in its own task file (no agent answers for
@@ -3190,8 +3191,8 @@ jobs:
             --model ${{ steps.second.outputs.model }} --effort ${{ steps.second.outputs.effort }}
             --permission-mode default
             --setting-sources user --strict-mcp-config
-            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/**),Glob,Grep,${{ steps.second.outputs.edit-tools }}"
-            --disallowedTools "Read(//proc/**),Read(./.git/**)"
+            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/tasks-second.json),Read(/${{ env.FIXER_DIR }}/agent-second.json),Glob,Grep,${{ steps.second.outputs.edit-tools }}"
+            --disallowedTools "Read(//proc/**),Read(./.git/**),Read(/${{ env.FIXER_DIR }}/threads.json),Read(/${{ env.FIXER_DIR }}/asks.json)"
 
       - if: always() && steps.agent-second.outputs.execution_file != ''
         name: Record the cost of the second pass

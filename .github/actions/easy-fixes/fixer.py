@@ -67,7 +67,7 @@ taken thread gets a lane, which picks the model that works it:
               (reviewer, author and fixer settle a governing document's
               wording between them; only a change to what it requires is the
               owner's)
-  owner       a [decide] finding: no fix and no reply
+  owner       a [decide], [judgment] or `Judgment (` finding: no fix and no reply
 
 A top-level comment or a review body on the pull request from a person
 with write access is an ask on the whole pull request: posted since the head's last commit that
@@ -130,7 +130,10 @@ TRUSTED_PEOPLE = {"OWNER", "MEMBER", "COLLABORATOR"}
 # collaborator may be read-only. The workflow reads each one's permission
 # from the API (`collaborators/<login>/permission`) and passes the writers in.
 WRITE_ROLES = {"admin", "maintain", "write"}
-DECIDE = re.compile(r"\[decide\]", re.I)
+# The owner's call: `[decide]`, critical-review's `[judgment]` tag, or the
+# `Judgment (<which>):` opening claude-review.yml's brief asks for, each only
+# where a finding opens, so one quoting them is still fixed.
+DECIDE = re.compile(r"^(?:🤖|\s|\*)*(?:\[\w+\][\s*]*)*(?:\[(?:decide|judgment)\]|judgment\s*\()", re.I)
 BLOCKER = re.compile(r"^\s*(?:🤖\s*)?\[blocker\]")
 # The governing-document class: claude-review.yml's design_path and the
 # claude repo's mixed-loops design set, as fnmatch globs (`*` crosses `/`).
