@@ -176,9 +176,10 @@ def artifacts(repo, since):
     out, page = [], 1
     while True:
         got = lines(f"repos/{repo}/actions/artifacts?name=headless-run&per_page=100&page={page}", "--jq",
-                    ".artifacts[] | select(.workflow_run.head_repository_id == .workflow_run.repository_id) | {id, created_at, expired, run: .workflow_run.id, "
-                    "branch: .workflow_run.head_branch} | @json")
-        out += [dict(a, repo=repo) for a in got]
+                    ".artifacts[] | {id, created_at, expired, run: .workflow_run.id, "
+                    "branch: .workflow_run.head_branch, "
+                    "own: (.workflow_run.head_repository_id == .workflow_run.repository_id)} | @json")
+        out += [dict(a, repo=repo) for a in got if a["own"]]  # the page is measured whole, below
         if len(got) < 100 or got[-1]["created_at"] < iso(since):
             return [a for a in out if a["created_at"] >= iso(since)]
         page += 1

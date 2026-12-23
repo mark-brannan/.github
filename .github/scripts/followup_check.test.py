@@ -124,6 +124,12 @@ class Usage(unittest.TestCase):
         with mock.patch.object(fc, "gh", return_value=b"no zip"), contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(fc.fetch(a))
 
+    def test_a_forks_artifact_is_left_out_and_does_not_end_the_paging(self):
+        page = [{"id": i, "created_at": "2026-12-24T00:00:00Z", "own": i != 5} for i in range(100)]
+        with mock.patch.object(fc, "lines", side_effect=[page, page[:1]]):
+            got = fc.artifacts("o/a", dt.datetime(2026, 12, 23, tzinfo=dt.timezone.utc))
+        self.assertEqual((len(got), 5 in [a["id"] for a in got]), (100, False))
+
     def test_a_row_whose_pr_is_text_is_unreadable(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
