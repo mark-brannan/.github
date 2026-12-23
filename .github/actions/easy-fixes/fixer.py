@@ -787,14 +787,15 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
             t["line_in_doubt"] = True
         if t["lane"] == "owner":
             t.update(status="owner", why="it asks for a decision, which is the owner's")
+        elif isinstance(edit, str):
+            t.update(status="not-taken", why=edit)
+        elif edit:
+            # The body does not depend on the head, so a body edit is taken on any commit.
+            t.update(status="body", old=edit[0], new=edit[1])
         elif t.pop("stale", False):
             t.update(status="not-taken", why="it was posted on an earlier commit, and the fixer works only findings on the latest one")
         elif own_work and loop_why and t["source"] != "person" and not t.get("races"):
             t.update(status="left", why=loop_why)
-        elif isinstance(edit, str):
-            t.update(status="not-taken", why=edit)
-        elif edit:
-            t.update(status="body", old=edit[0], new=edit[1])
         elif problem:
             t.update(status="not-taken", why=problem)
         elif path in moved:
