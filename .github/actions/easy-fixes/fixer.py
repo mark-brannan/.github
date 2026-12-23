@@ -12,7 +12,9 @@ where the tests reach it.
           is not applied but goes to its lane's agent, its line marked in
           doubt; a body-old/body-new
           fence pair replaced in the pull request's body text; on a head
-          the fixer itself committed, a person's threads only; and the
+          the fixer itself committed, a bot's threads only until the
+          fixer's rounds are spent (loop_cap); an open one on an earlier
+          head is not taken, and its reply says so; and the
           pull request's top-level comments that ask for a change (asks,
           below)
   second  after the lanes' agents: each file an agent edited, finishing some
@@ -83,7 +85,9 @@ top-level comment has no thread to reply in or resolve.
 All of a file's agent threads go to the highest lane among them, so no two
 agents edit one file; with an ask, which may edit every file, all the agent
 threads go to one lane. The mechanical and careful lanes stop at a round cap
-counted from the fixer's own commits on the pull request.
+counted from the fixer's own commits on the pull request. On a head that is
+the fixer's own commit, a bot's thread in any lane stops at the same number
+of rounds, [easy] ones counted; its reply says so.
 
 When the branch conflicts with its base, the job merges the base in first and
 these decide whether a small model may resolve what git left:
@@ -143,13 +147,14 @@ GOVERNING = ("CLAUDE.md", "*/CLAUDE.md", "AGENTS.md", ".claude/rules/*", ".claud
              ".claude/skills/agora/*", "hooks/*-requirements.md")
 PROSE = (".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc")
 LANES = ("easy", "mechanical", "careful")
-# Every fixer commit carries this trailer, and a head that does is not fixed
-# again on a bot's word: the fixer never answers its own commit.
+# Every fixer commit carries this trailer. On a head that does, a bot's word
+# counts only until loop_cap: past it, fixer and reviewer could go on for ever.
 TRAILER = "Claude-Fixer-Run:"
 # Beside it on a fix carried onto a push that landed while the fixer worked:
-# that push's own findings come on this head, so a bot's word counts there.
+# that push's own findings come on this head, so loop_cap does not hold there.
 CARRIED_TRAILER = "Claude-Fixer-Carried-Onto:"
-# A fix commit's lanes; the round cap counts the commits whose lanes go past easy.
+# A fix commit's lanes; round_cap counts the commits whose lanes go past easy,
+# loop_cap every one.
 LANES_TRAILER = "Claude-Fixer-Lanes:"
 # The fixer's reply to an ask carries this, so a later run does not take the
 # ask again. Only the workflow token's replies count: anyone can comment.
@@ -337,11 +342,11 @@ def lane(body, path):
 
 
 
-def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_only=False, writers=frozenset()):
+def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers=frozenset()):
     """This head's unresolved threads from a trusted source, with no reply yet
     (a reply means someone, or an earlier fixer run, has already answered
-    it), each with its lane. `people_only` takes a person's threads alone (a
-    head the fixer committed, with no push under it that no review has read). A thread whose only replies are the fixer's
+    it), each with its lane. One on an earlier head comes back `stale`, to be
+    told so rather than fixed, unless it is the owner's. A thread whose only replies are the fixer's
     own RETRY_MARK ones is taken on any head, with the line GitHub now gives
     it (none once its code changed) and how many `races` it has lost.
     `skipped`, when given, collects a (url,
@@ -367,16 +372,15 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_
         repliers = sorted({(c.get("author") or {}).get("login") or "?" for c in comments[1:]
                            if c not in raced and (c in own or source(c, trusted_bots, writers))})
         why = None
-        if people_only and who != "person" and not raced:
-            why = "the head is the fixer's own commit, and a bot's finding on it is not fixed again"
-        elif n.get("isResolved"):
+        stale = (first.get("originalCommit") or {}).get("oid") != head and not raced
+        if n.get("isResolved"):
             why = "resolved"
-        elif (first.get("originalCommit") or {}).get("oid") != head and not raced:
-            why = "not this head"
         elif repliers:
             why = "replied by " + ", ".join(repliers)
         elif total > len(comments):
             why = "more replies than the fixer reads"
+        elif stale and lane(body, n.get("path")) == "owner":
+            why = "not this head"
         if why:
             if skipped is not None:
                 skipped.append((first.get("url", ""), why))
@@ -394,6 +398,7 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, people_
             "source": who,
             "lane": lane(body, n.get("path")),
             **({"races": len(raced)} if raced else {}),
+            **({"stale": True} if stale else {}),
         })
     return out
 
@@ -736,19 +741,31 @@ def round_cap(commits, max_rounds):
     return f"the fixer's round cap for this pull request is spent ({rounds} of {max_rounds})"
 
 
+def loop_cap(commits, max_rounds):
+    """Why a bot's finding on the fixer's own commit is left, or None. Each
+    fix commit may draw a review and so another fix; every one counts here,
+    [easy] ones included, so that ends."""
+    rounds = sum(by_fixer(msg, LANES_TRAILER) for msg in commits)
+    if rounds < max_rounds:
+        return None
+    return ("the last commit is the fixer's own, and its rounds for this pull request are spent "
+            f"({rounds} of {max_rounds}, [easy] ones included)")
+
+
 def action_reset(path):
     return any(path == p or path.startswith(p + "/") for p in ACTION_RESETS)
 
 
 def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bots=TRUSTED_BOTS, cap_why=None,
-         writers=frozenset(), asks=(), files=()):
+         writers=frozenset(), asks=(), files=(), loop_why=None):
     """`moved` is the paths a merge with the base changed in the checkout
     before the plan: the review's line numbers on them may no longer hold.
-    `cap_why`, when set, is why the lanes past easy are not run (round_cap).
+    `cap_why`, when set, is why the lanes past easy are not run (round_cap);
+    `loop_why`, why no bot's thread is on the fixer's own head (loop_cap).
     `asks` are pr_asks' threads; `files` the pull request's changed paths,
     the files an ask's agent may edit."""
     own_work = by_fixer(head_message) and not by_fixer(head_message, CARRIED_TRAILER)
-    threads = review_threads(nodes, head, skipped, trusted_bots, people_only=own_work, writers=writers)
+    threads = review_threads(nodes, head, skipped, trusted_bots, writers=writers)
     for t in asks:
         if t["lane"] != "owner" and files and (any(governing(f) for f in files)
                                                or all(f.lower().endswith(PROSE) for f in files)):
@@ -770,6 +787,10 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
             t["line_in_doubt"] = True
         if t["lane"] == "owner":
             t.update(status="owner", why="it asks for a decision, which is the owner's")
+        elif t.pop("stale", False):
+            t.update(status="not-taken", why="it was posted on an earlier commit, and the fixer works only findings on the latest one")
+        elif own_work and loop_why and t["source"] != "person" and not t.get("races"):
+            t.update(status="left", why=loop_why)
         elif isinstance(edit, str):
             t.update(status="not-taken", why=edit)
         elif edit:
@@ -1511,7 +1532,7 @@ def main(argv=None):
     p.add_argument("--trusted-bots", default="", help="review bot logins trusted on top of TRUSTED_BOTS, comma- or space-separated")
     p.add_argument("--commits", help="file holding the pull request's commit messages as a JSON array")
     p.add_argument("--files", help="file of the pull request's changed paths, one per line")
-    p.add_argument("--max-rounds", type=int, default=3, help="fixer rounds past easy on one pull request")
+    p.add_argument("--max-rounds", type=int, default=3, help="fixer rounds on one pull request: past easy (round_cap), and of any lane on the fixer's own head (loop_cap)")
     p.add_argument("--writers", help="file of the people's logins (one per line) the API says can write here")
     p.add_argument("--asks", help="file holding the pull request's top-level comments (REST issue comments) as a JSON array")
     p.add_argument("--out", required=True)
@@ -1629,7 +1650,8 @@ def main(argv=None):
         cap_why = round_cap(messages, a.max_rounds)
         writers = set(Path(a.writers).read_text().split()) if a.writers else set()
         asks = pr_asks(json.loads(Path(a.asks).read_text()), since_of(commits), writers, skipped) if a.asks else []
-        res = plan(nodes, a.head, a.root, msg, moved, skipped, bots, cap_why, writers, asks, files)
+        res = plan(nodes, a.head, a.root, msg, moved, skipped, bots, cap_why, writers, asks, files,
+                   loop_cap(messages, a.max_rounds))
         if skipped and os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
                 f.write("".join(f"- skipped {u}: {w}\n" for u, w in skipped))

@@ -374,7 +374,7 @@ on:
         type: string
         default: ''
       fixer-max-rounds:
-        description: Fixer rounds past [easy] (the Sonnet and Opus lanes) on one pull request, counted by the fixer's own commits
+        description: Fixer rounds on one pull request, counted by the fixer's own commits. It stops the Sonnet and Opus lanes after this many rounds past [easy]; and, when the last commit is the fixer's own, every bot finding after this many rounds of any kind
         required: false
         type: number
         default: 3
@@ -2515,13 +2515,15 @@ jobs:
   # that moves before the commit lands gets the commit on its new head, twice
   # at most; after that the reply leaves the thread to the next run.
   #
-  # Runs only behind a review this run posted, and never on its own work: an
-  # App-token commit fires `synchronize` (a `review:deep` label or
-  # `followup-risky-only: false` lets that review post again), so plan takes
-  # no bot's thread on a head whose message carries the fixer's
-  # `Claude-Fixer-Run:` trailer; a person's still goes, and so does a bot's
-  # when `Claude-Fixer-Carried-Onto:` is beside it: the fix then sits on a
-  # push no earlier review read. The trailer, not the
+  # Runs only behind a review this run posted, or on a comment. On its own
+  # work it stops after `fixer-max-rounds` rounds: an App-token
+  # commit fires `synchronize`, and a review of it can draw another fix. On a
+  # head whose message carries the fixer's `Claude-Fixer-Run:` trailer, plan
+  # takes a bot's thread only while the pull request has fewer fix commits
+  # than that, [easy] ones counted; past it the reply says the thread is left
+  # and why. A person's still goes, and so does a bot's when
+  # `Claude-Fixer-Carried-Onto:` is beside the trailer: the fix then sits on
+  # a push no earlier review read. The trailer, not the
   # event's sender, is the guard: agent sessions
   # open and push pull requests as the same App, and a sender test skipped
   # every one of them (mark-brannan/claude#356).
