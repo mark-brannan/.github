@@ -766,9 +766,9 @@ jobs:
             why="the CLI did not install"
           else
             timeout 60 "$dir/cli/node_modules/.bin/claude" -p 'Reply with: ok' --model haiku --tools "" --setting-sources "" \
-              --output-format stream-json --verbose </dev/null >out.jsonl 2>/dev/null || code=$?
+              --output-format stream-json --verbose </dev/null >out.jsonl 2>err.txt || code=$?
             used=$(jq -rs "$FULLEST" out.jsonl 2>/dev/null) || used=
-            [ -n "$used" ] || why="the run (exit $code) reported no usage"
+            [ -n "$used" ] || why="the run (exit $code) reported no usage: $(tail -c 300 err.txt | tr '\n' ' ')"
           fi
           if [ -z "$used" ]; then
             echo "used=unknown" >> "$GITHUB_OUTPUT"
