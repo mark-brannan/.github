@@ -124,6 +124,13 @@ class Usage(unittest.TestCase):
         with mock.patch.object(fc, "gh", return_value=b"no zip"), contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(fc.fetch(a))
 
+    def test_a_row_whose_pr_is_text_is_unreadable(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("h.jsonl", '{"pr": "1](x) @someone"}')
+        with self.assertRaises(ValueError):
+            fc.parse_rows(buf.getvalue(), "o/a")
+
     def test_rows_take_the_artifacts_repo(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:

@@ -117,7 +117,7 @@ def read_until(text):
 
 def posted_dates(comments):
     return {dt.date.fromisoformat(d) for c in comments if c["user"] == "github-actions[bot]"
-            for d in MARKER.findall(c["body"] or "")}
+            for d in MARKER.findall((c["body"] or "").split("\n", 1)[0])}
 
 
 # ---- GitHub ----
@@ -171,11 +171,12 @@ def public_repos(since):
 
 
 def artifacts(repo, since):
-    """The repo's headless-run artifacts, newest first, back to `since`."""
+    """The repo's headless-run artifacts, newest first, back to `since`; a fork's
+    pull request could upload one that says anything, so its are left out."""
     out, page = [], 1
     while True:
         got = lines(f"repos/{repo}/actions/artifacts?name=headless-run&per_page=100&page={page}", "--jq",
-                    ".artifacts[] | {id, created_at, expired, run: .workflow_run.id, "
+                    ".artifacts[] | select(.workflow_run.head_repository_id == .workflow_run.repository_id) | {id, created_at, expired, run: .workflow_run.id, "
                     "branch: .workflow_run.head_branch} | @json")
         out += [dict(a, repo=repo) for a in got]
         if len(got) < 100 or got[-1]["created_at"] < iso(since):
@@ -191,6 +192,8 @@ def parse_rows(blob, repo):
             for ln in z.read(name).decode("utf-8").splitlines():
                 if ln.strip():
                     row = json.loads(ln)
+                    if type(row.get("pr", 0)) is not int:
+                        raise ValueError("a row's pr is not a number")
                     row["repo"] = repo  # the artifact's home, whatever the row says
                     rows.append(row)
     return rows
@@ -440,7 +443,8 @@ def material(row):
 
 def install_cli(into):
     p = subprocess.run(["npm", "install", "-q", "--prefix", into, "--no-audit", "--no-fund",
-                        f"@anthropic-ai/claude-code@{CLI_VERSION}"], capture_output=True, text=True, timeout=90)
+                        f"@anthropic-ai/claude-code@{CLI_VERSION}"], capture_output=True, text=True, timeout=90,
+                       env={k: v for k, v in os.environ.items() if "TOKEN" not in k})
     if p.returncode:
         raise CheckError(f"the CLI did not install: {p.stderr[-200:]}")
     return f"{into}/node_modules/.bin/claude"
