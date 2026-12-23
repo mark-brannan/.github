@@ -342,16 +342,20 @@ def lane(body, path):
 
 
 
-def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers=frozenset()):
+def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers=frozenset(), shas=()):
     """This head's unresolved threads from a trusted source, with no reply yet
     (a reply means someone, or an earlier fixer run, has already answered
     it), each with its lane. One on an earlier head comes back `stale`, to be
-    told so rather than fixed, unless it is the owner's. A thread whose only replies are the fixer's
+    told so rather than fixed, unless it is the owner's. One on a later head
+    is passed over with no reply, which would keep that head's own run from
+    taking it: `shas` is the pull request's commits in order, and when a
+    force-push has dropped `head` from them, any other commit may be later. A thread whose only replies are the fixer's
     own RETRY_MARK ones is taken on any head, with the line GitHub now gives
     it (none once its code changed) and how many `races` it has lost.
     `skipped`, when given, collects a (url,
     reason) for each trusted thread that is passed over; an untrusted one is
     passed over unlisted."""
+    later = set(shas[shas.index(head) + 1:]) if head in shas else None
     out = []
     for n in nodes:
         comments = (n.get("comments") or {}).get("nodes") or []
@@ -372,7 +376,8 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers
         repliers = sorted({(c.get("author") or {}).get("login") or "?" for c in comments[1:]
                            if c not in raced and (c in own or source(c, trusted_bots, writers))})
         why = None
-        stale = (first.get("originalCommit") or {}).get("oid") != head and not raced
+        oid = (first.get("originalCommit") or {}).get("oid")
+        stale = oid != head and not raced
         if n.get("isResolved"):
             why = "resolved"
         elif repliers:
@@ -381,6 +386,8 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers
             why = "more replies than the fixer reads"
         elif stale and lane(body, n.get("path")) == "owner":
             why = "not this head"
+        elif stale and shas and (later is None or oid in later):
+            why = "the branch moved on, and a later run takes it"
         if why:
             if skipped is not None:
                 skipped.append((first.get("url", ""), why))
@@ -757,15 +764,15 @@ def action_reset(path):
 
 
 def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bots=TRUSTED_BOTS, cap_why=None,
-         writers=frozenset(), asks=(), files=(), loop_why=None):
+         writers=frozenset(), asks=(), files=(), loop_why=None, shas=()):
     """`moved` is the paths a merge with the base changed in the checkout
     before the plan: the review's line numbers on them may no longer hold.
     `cap_why`, when set, is why the lanes past easy are not run (round_cap);
     `loop_why`, why no bot's thread is taken on the fixer's own head (loop_cap).
     `asks` are pr_asks' threads; `files` the pull request's changed paths,
-    the files an ask's agent may edit."""
+    the files an ask's agent may edit; `shas` its commits, oldest first."""
     own_work = by_fixer(head_message) and not by_fixer(head_message, CARRIED_TRAILER)
-    threads = review_threads(nodes, head, skipped, trusted_bots, writers=writers)
+    threads = review_threads(nodes, head, skipped, trusted_bots, writers=writers, shas=shas)
     for t in asks:
         if t["lane"] != "owner" and files and (any(governing(f) for f in files)
                                                or all(f.lower().endswith(PROSE) for f in files)):
@@ -1643,8 +1650,8 @@ def main(argv=None):
             moved = set()
         skipped = []
         bots = trusted_bots(a.trusted_bots)
-        # Commits are messages, or {message, date} objects (the date dates
-        # the asks).
+        # Commits are messages, or {sha, message, date} objects (the date dates
+        # the asks; the sha tells a later head from an earlier one).
         commits = json.loads(Path(a.commits).read_text()) if a.commits else []
         messages = [c if isinstance(c, str) else (c or {}).get("message", "") for c in commits]
         files = Path(a.files).read_text().splitlines() if a.files else []
@@ -1652,7 +1659,8 @@ def main(argv=None):
         writers = set(Path(a.writers).read_text().split()) if a.writers else set()
         asks = pr_asks(json.loads(Path(a.asks).read_text()), since_of(commits), writers, skipped) if a.asks else []
         res = plan(nodes, a.head, a.root, msg, moved, skipped, bots, cap_why, writers, asks, files,
-                   loop_cap(messages, a.max_rounds))
+                   loop_cap(messages, a.max_rounds),
+                   [c["sha"] for c in commits if isinstance(c, dict) and c.get("sha")])
         if skipped and os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
                 f.write("".join(f"- skipped {u}: {w}\n" for u, w in skipped))

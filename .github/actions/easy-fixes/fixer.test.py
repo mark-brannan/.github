@@ -244,6 +244,21 @@ class Plan(unittest.TestCase):
         self.assertEqual([x["resolve"] for x in rep], [False])
         self.assertIn("earlier commit", rep[0]["body"])
 
+    def test_a_finding_on_a_later_head_is_left_for_that_heads_run(self):
+        old, new = "b" * 40, "c" * 40
+        r = Repo({"a.txt": "1\n"})
+        Path(r.tmp("threads.json")).write_text(json.dumps([
+            node(1, "a.txt", 1, fence("A\n"), commit=new), node(2, "a.txt", 1, fence("B\n"), commit=old)]))
+        def taken(*shas):
+            Path(r.tmp("commits.json")).write_text(json.dumps([{"sha": s, "message": "m", "date": None} for s in shas]))
+            return [(t["thread_id"], t["status"]) for t in r.run(
+                "plan", "--threads", r.tmp("threads.json"), "--head", HEAD, "--root", r.root, "--commits", r.tmp("commits.json"))]
+        self.assertEqual(taken(old, HEAD, new), [("T2", "not-taken")])
+        # A commit a force-push dropped before this head is still an earlier one.
+        self.assertEqual(taken(HEAD, new), [("T2", "not-taken")])
+        # The head itself was dropped: which came first is unknown, so neither is answered.
+        self.assertEqual(taken(old, new), [])
+
     def test_a_bots_finding_on_a_fix_carried_onto_a_push_is_taken(self):
         r = Repo({"a.txt": "1\n"})
         res = r.plan([node(1, "a.txt", 1, fence("A\n"))],

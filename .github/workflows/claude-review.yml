@@ -2936,9 +2936,10 @@ jobs:
           # every body thread for the author.
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -j '.body // ""' > "$FIXER_DIR/pr-body.md" \
             || rm -f "$FIXER_DIR/pr-body.md"
-          # Each commit's message (the round cap) and date (an ask older than
-          # the last push is the author's).
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --paginate --jq '[.[].commit | {message, date: .committer.date}]' \
+          # Each commit's message (the round cap), date (an ask older than
+          # the last push is the author's) and sha (a thread on a later push
+          # is left for that push's own run).
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --paginate --jq '[.[] | {sha, message: .commit.message, date: .commit.committer.date}]' \
             | jq -s 'add // []' > "$FIXER_DIR/commits.json"
           # Top-level comments and review bodies, both read as asks; a review
           # takes an `r` before its id, which is another number space.
