@@ -318,8 +318,8 @@ def usage(start, end):
     for a in window:
         for r in a["rows"] or []:
             if r.get("what") == "claude-review":
-                first[key(r)] = min(first.get(key(r), (r["ts"], "", "")),
-                                    (r["ts"], r.get("tier") or "", a["branch"]))
+                cand = (r["ts"], r.get("tier") or "", a["branch"])
+                first[key(r)] = min(first.get(key(r), cand), cand)
     unsure = {k: branch for k, (_, tier, branch) in first.items() if tier != "followup"}
 
     def reviewed_before(item):
