@@ -12,7 +12,7 @@ where the tests reach it.
           is not applied but goes to its lane's agent, its line marked in
           doubt; a body-old/body-new
           fence pair replaced in the pull request's body text; on a head
-          the fixer itself committed, a bot's threads only until the
+          the fixer itself committed, a bot's threads too, until the
           fixer's rounds are spent (loop_cap); an open one on an earlier
           head is not taken, and its reply says so; and the
           pull request's top-level comments that ask for a change (asks,
