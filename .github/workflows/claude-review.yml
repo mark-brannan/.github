@@ -192,7 +192,7 @@ name: Claude PR Review
 #            pull request's first review, whatever it touches, by
 #            FOLLOWUP_MODEL and with no side checks. `review:deep` overrides
 #            it, and the fixer's commits add to `max-reviews`. Past the date
-#            the skip rule above returns by itself and every run warns.
+#            the skip rule above returns by itself, with a warning for 28 days.
 #            Until then that rule is off.
 #   default  the caller's `model`, no effort flag: a `form` verdict (every
 #            touched file form-only or mu), on any path; an `unknown`
@@ -684,7 +684,7 @@ jobs:
             trial=true
             fixes=$(git log --format=%B "$mb..HEAD" | grep -c '^Claude-Fixer-Run:' || true)
             [ "$MAX_REVIEWS" -le 0 ] || cap=$((MAX_REVIEWS + fixes))
-          else
+          elif [[ ! "$(date -u +%F)" > "$(date -u -d "$FOLLOWUP_SONNET_UNTIL + 28 days" +%F)" ]]; then
             echo "::warning::the follow-up tier ended on $FOLLOWUP_SONNET_UNTIL, so later pushes may go unread; its reports are on mark-brannan/.github#177"
           fi
           if [ "$decision" = default ] && [ "$trial" = true ] \

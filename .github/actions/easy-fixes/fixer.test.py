@@ -785,9 +785,12 @@ class FollowUpTier(unittest.TestCase):
         self.assertEqual(self.steps(labels="review:deep")[2]["model"], "claude-fable-5-1")
 
     def test_past_the_date_the_old_skip_is_back_and_says_so(self):
-        tri, gate, _, said = self.steps(until="2020-01-01")
-        self.assertEqual((tri["decision"], gate["run"]), ("skip", "false"))
-        self.assertIn("::warning::the follow-up tier ended", said)
+        import datetime as dt
+        recent = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=3)).strftime("%Y-%m-%d")
+        for until, warns in ((recent, True), ("2020-01-01", False)):
+            tri, gate, _, said = self.steps(until=until)
+            self.assertEqual((tri["decision"], gate["run"]), ("skip", "false"))
+            self.assertEqual("::warning::the follow-up tier ended" in said, warns)
 
     def test_the_fixers_commits_add_to_the_cap(self):
         self.assertEqual(self.steps(reviews=4)[0]["decision"], "skip")

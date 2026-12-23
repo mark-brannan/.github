@@ -61,7 +61,7 @@ CHANGE = dt.datetime(2026, 12, 23, tzinfo=dt.timezone.utc)
 WEEK = dt.timedelta(days=7)
 # 16 to 22 December 2026, printed by `baseline` on 23 December.
 BASELINE = {
-    "days": 7.0, "reviews": 262, "later": 84,
+    "days": 7.0, "reviews": 262, "later": 85,
     "review_cost": 596.68, "side_cost": 168.69, "fixer_cost": 14.83,
     "fable_cost": 526.12, "total_cost": 780.21, "sonnet_later_mean": 0.29,
     "plan_max": None, "plan_median": None, "no_cost": 0, "missing": 50,
