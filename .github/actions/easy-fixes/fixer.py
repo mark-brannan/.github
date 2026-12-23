@@ -761,7 +761,7 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
     """`moved` is the paths a merge with the base changed in the checkout
     before the plan: the review's line numbers on them may no longer hold.
     `cap_why`, when set, is why the lanes past easy are not run (round_cap);
-    `loop_why`, why no bot's thread is on the fixer's own head (loop_cap).
+    `loop_why`, why no bot's thread is taken on the fixer's own head (loop_cap).
     `asks` are pr_asks' threads; `files` the pull request's changed paths,
     the files an ask's agent may edit."""
     own_work = by_fixer(head_message) and not by_fixer(head_message, CARRIED_TRAILER)
