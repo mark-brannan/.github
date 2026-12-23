@@ -205,7 +205,7 @@ class Plan(unittest.TestCase):
             node(7, "a.py", 1, fence("x\n"), kind="User"),               # a User named claude
             person(8, "a.py", 1, fence("x\n"), assoc="CONTRIBUTOR"),     # a person the repo does not name
             person(9, "a.py", 1, fence("x\n"), assoc="NONE"),
-            node(3, "a.py", 1, fence("x\n"), commit="b" * 40),           # another head
+            node(3, "a.py", 1, "🤖 [should] [judgment] x", commit="b" * 40),  # another head, the owner's
             node(4, "a.py", 1, fence("x\n"), total=2),                   # answered
             node(5, "a.py", 1, fence("x\n"), resolved=True),             # resolved
             node(6, "a.py", 1, "🤖 [should] [easy] say it in words"),    # [easy], by the agent
@@ -220,7 +220,7 @@ class Plan(unittest.TestCase):
         summ.unlink(missing_ok=True)
         os.environ["GITHUB_STEP_SUMMARY"] = str(summ)
         try:
-            r.plan([node(3, "a.txt", 1, fence("x\n"), commit="b" * 40),
+            r.plan([node(3, "a.txt", 1, "🤖 [decide] x", commit="b" * 40),
                     node(5, "a.txt", 1, fence("x\n"), resolved=True),
                     node(1, "a.txt", 1, "🤖 [nit] fix it")])
         finally:
@@ -235,14 +235,29 @@ class Plan(unittest.TestCase):
         self.assertEqual(res, [])
         self.assertEqual(r.read("src/x.py"), "ok\n")
 
-    def test_a_head_the_fixer_committed_is_not_fixed_again(self):
+    def test_a_finding_on_an_earlier_head_is_answered_not_fixed(self):
         r = Repo({"a.txt": "1\n"})
-        res = r.plan([node(1, "a.txt", 1, fence("A\n"))],
-                     head_message="fix: apply 1 easy review finding(s)\n\n- u\n\nClaude-Fixer-Run: 42\n")
-        self.assertEqual(res, [])
-        self.assertEqual(r.read("a.txt"), "1\n")
-        res = r.plan([node(1, "a.txt", 1, fence("A\n"))], head_message="a human commit\n")
-        self.assertEqual(res[0]["status"], "fixed")
+        res = r.plan([node(1, "a.txt", 1, fence("A\n"), commit="b" * 40)])
+        self.assertEqual((res[0]["status"], r.read("a.txt")), ("not-taken", "1\n"))
+        r.gate([])
+        rep = r.run("report", "--gate", r.tmp("gate.json"), "--sign", SIGN)["replies"]
+        self.assertEqual([x["resolve"] for x in rep], [False])
+        self.assertIn("earlier commit", rep[0]["body"])
+
+    def test_a_finding_on_a_later_head_is_left_for_that_heads_run(self):
+        old, new = "b" * 40, "c" * 40
+        r = Repo({"a.txt": "1\n"})
+        Path(r.tmp("threads.json")).write_text(json.dumps([
+            node(1, "a.txt", 1, fence("A\n"), commit=new), node(2, "a.txt", 1, fence("B\n"), commit=old)]))
+        def taken(*shas):
+            Path(r.tmp("commits.json")).write_text(json.dumps([{"sha": s, "message": "m", "date": None} for s in shas]))
+            return [(t["thread_id"], t["status"]) for t in r.run(
+                "plan", "--threads", r.tmp("threads.json"), "--head", HEAD, "--root", r.root, "--commits", r.tmp("commits.json"))]
+        self.assertEqual(taken(old, HEAD, new), [("T2", "not-taken")])
+        # A commit a force-push dropped before this head is still an earlier one.
+        self.assertEqual(taken(HEAD, new), [("T2", "not-taken")])
+        # The head itself was dropped: which came first is unknown, so neither is answered.
+        self.assertEqual(taken(old, new), [])
 
     def test_a_bots_finding_on_a_fix_carried_onto_a_push_is_taken(self):
         r = Repo({"a.txt": "1\n"})
@@ -402,7 +417,8 @@ class Lanes(unittest.TestCase):
 
     def test_each_finding_goes_to_its_lane(self):
         r = Repo({"a.py": "1\n", "b.py": "1\n", "README.md": "1\n", "rules/x.md": "1\n",
-                  "docs/decisions.md": "1\n", "c.py": "1\n", "d.py": "1\n", "rules/y.md": "1\n"})
+                  "docs/decisions.md": "1\n", "c.py": "1\n", "d.py": "1\n", "rules/y.md": "1\n",
+                  "e.py": "1\n", "f.py": "1\n", "g.py": "1\n"})
         res = r.plan([
             node(1, "a.py", 1, "🤖 [nit] [easy] rename it"),           # easy
             node(2, "b.py", 1, "🤖 [should] handle None"),             # mechanical
@@ -412,11 +428,15 @@ class Lanes(unittest.TestCase):
             node(6, "c.py", 1, "🤖 [blocker] this loses data"),        # careful
             node(7, "d.py", 1, "🤖 [should] [decide] which default?"), # owner
             node(8, "rules/y.md", 1, "🤖 [nit] [easy] typo: teh"),      # a plain error on a governing doc: easy
+            node(9, "e.py", 1, "🤖 [should] [judgment] which text?"),  # owner
+            node(10, "f.py", 1, "🤖 Judgment (risk): who may?"),       # owner
+            node(11, "g.py", 1, "🤖 [should] match `[judgment]` and `Judgment (` too"),  # quoted: mechanical
         ])
         self.assertEqual(self.lanes(res), [
             ("T1", "agent", "easy"), ("T2", "agent", "mechanical"), ("T3", "agent", "careful"),
             ("T4", "agent", "careful"), ("T5", "agent", "careful"), ("T6", "agent", "careful"),
-            ("T7", "owner", "owner"), ("T8", "agent", "easy")])
+            ("T7", "owner", "owner"), ("T8", "agent", "easy"),
+            ("T9", "owner", "owner"), ("T10", "owner", "owner"), ("T11", "agent", "mechanical")])
         self.assertIn("decision", res[6]["why"])
 
     def test_a_file_goes_to_its_highest_lane(self):
@@ -470,11 +490,32 @@ class Lanes(unittest.TestCase):
         self.assertEqual(r.run(*args), [])
         self.assertEqual(len(r.run(*args, "--trusted-bots", "other, some-reviewer[bot]")), 1)
 
-    def test_on_the_fixers_own_head_only_a_persons_thread_is_taken(self):
-        r = Repo({"a.py": "1\n"})
-        res = r.plan([node(1, "a.py", 1, "🤖 [should] x"), person(2, "a.py", 1, "please fix y")],
-                     head_message="fix: apply 1 review finding(s)\n\nClaude-Fixer-Run: 42\n")
-        self.assertEqual(self.lanes(res), [("T2", "agent", "mechanical")])
+    def own_head(self, message, commits, max_rounds="3"):
+        # A finding per lane from a bot, one from a person, one the owner's.
+        r = Repo({"a.py": "1\n", "b.py": "1\n", "c.py": "1\n"})
+        for name, text in (("threads.json", json.dumps([
+                node(1, "a.py", 1, "🤖 [should] x"), node(2, "b.py", 1, fence("B\n")),
+                person(3, "c.py", 1, "please fix y"), node(4, "c.py", 1, "🤖 [should] [judgment] z")])),
+                ("commits.json", json.dumps(commits)), ("head.txt", message), ("writers.txt", "mark-brannan\n")):
+            Path(r.tmp(name)).write_text(text)
+        res = r.run("plan", "--threads", r.tmp("threads.json"), "--head", HEAD, "--root", r.root,
+                    "--head-message", r.tmp("head.txt"), "--commits", r.tmp("commits.json"),
+                    "--writers", r.tmp("writers.txt"), "--max-rounds", max_rounds)
+        return {t["thread_id"]: t for t in res}
+
+    def test_on_the_fixers_own_head_a_bots_thread_is_taken_until_its_rounds_are_spent(self):
+        easy, mech = RoundCap.EASY, RoundCap.MECH
+        status = lambda res: [res[f"T{i}"]["status"] for i in (1, 2, 3, 4)]
+        self.assertEqual(status(self.own_head(easy, ["a human commit", mech, easy])),
+                         ["agent", "fixed", "agent", "owner"])
+        # Three rounds, [easy] ones counted: only the person's goes on.
+        res = self.own_head(easy, ["a human commit", mech, easy, easy])
+        self.assertEqual(status(res), ["left", "left", "agent", "owner"])
+        self.assertIn("3 of 3", res["T2"]["why"])
+        # On a person's push, or a fix carried onto one, [easy] rounds do not count.
+        for head in ("a human commit", easy + f"Claude-Fixer-Carried-Onto: {'d' * 40}\n"):
+            self.assertEqual(status(self.own_head(head, [easy, easy, easy, head])),
+                             ["agent", "fixed", "agent", "owner"])
 
     def test_a_path_the_action_resets_is_not_given_to_an_agent(self):
         r = Repo({"CLAUDE.md": "1\n", ".claude/x.md": "1\n", "a.py": "1\n"})
@@ -676,6 +717,86 @@ if "--jq" in a:
         got = subprocess.run(["bash", "-c", f'comments=$(jq -c "[.]" "$STORE"); {count}; echo "$reviews"'],
                              capture_output=True, text=True, env=env)
         self.assertEqual(got.stdout.strip(), "1", got.stderr)
+
+
+class FollowUpTier(unittest.TestCase):
+    """The workflow's own triage, gate and tier scripts over a real repo: a
+    push after a review is Sonnet's until the date, and the old skip after."""
+
+    def steps(self, until="2999-01-01", reviews=1, fixer_commits=0, labels="", path="notes/two.md", held=False):
+        import yaml
+        wf = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())
+        steps = {s.get("id"): s for s in wf["jobs"]["triage"]["steps"]}
+        d = Path(tempfile.mkdtemp())
+        root = str(d / "r")
+        subprocess.run(["git", "init", "-q", "-b", "main", root], check=True)
+        g(root, "commit", "-q", "--allow-empty", "-m", "base")
+        g(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        g(root, "checkout", "-q", "-b", "pr")
+        def push(name, msg):
+            (Path(root) / name).parent.mkdir(parents=True, exist_ok=True)
+            (Path(root) / name).write_text(msg)
+            g(root, "add", "-A")
+            g(root, "commit", "-q", "-m", msg)
+            return g(root, "rev-parse", "HEAD").stdout.strip()
+        first = push("notes/one.md", "one")
+        for i in range(fixer_commits):
+            push(f"notes/fix{i}.md", f"fix {i}\n\nClaude-Fixer-Run: {i}")
+        head = push(path, "two") if reviews else first
+        comments = [{"user": {"login": "claude[bot]"}, "body": "review"} for _ in range(reviews)]
+        if held:
+            comments.append({"user": {"login": "github-actions[bot]"}, "updated_at": "2026-01-01T00:00:00Z",
+                             "body": "<!-- claude-review-check:arete-check --><!-- claude-review-hold:arete-check -->"})
+        (d / "comments.json").write_text(json.dumps([comments]))
+        (d / "gh").write_text(f'#!/bin/sh\ncase "$2" in view) exit 1;; */comments) cat {d}/comments.json;; esac\n')
+        (d / "gh").chmod(0o755)
+        env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "PR": "1",
+               "RISKY_BUILTIN": wf["env"]["RISKY_BUILTIN"], "FOLLOWUP_MODEL": wf["env"]["FOLLOWUP_MODEL"],
+               "FOLLOWUP_SONNET_UNTIL": until, "GITHUB_STEP_SUMMARY": str(d / "sum")}
+        def run(step, **more):
+            out = d / f"{step}.out"
+            out.touch()
+            got = subprocess.run(["bash", "-eo", "pipefail", "-c", steps[step]["run"]], cwd=root, capture_output=True,
+                                 text=True, env={**env, **more, "GITHUB_OUTPUT": str(out)})
+            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+            return dict(x.split("=", 1) for x in out.read_text().splitlines()), got.stdout
+        tri, said = run("triage", BASE="main", PAYLOAD_LABELS=labels, AUTHOR="a", SKIP_GOVERNING="false", MAX_REVIEWS="4",
+                        FOLLOWUP_RISKY_ONLY="true", RISKY_PATHS="", LAST=first if reviews else "", HEAD_SHA=head,
+                        ARETE_MARKER="<!-- claude-review-check:arete-check -->",
+                        HOLD_MARKER="<!-- claude-review-hold:arete-check -->")
+        gate, _ = run("gate", DECISION=tri["decision"], REASON=tri["reason"], RECHECK=tri["recheck"], SEED_HOME="true",
+                      SEEN="", TOKEN_PRESENT="true", USED="7", PAUSE="false")
+        tier, _ = run("tier", RUN=gate["run"], SUBSTANCE=gate["substance"], OUTCOME=gate["outcome"], WHY=gate["why"],
+                      CHECKS=gate["checks"], CHECKS_WHY=gate["checks-why"], BASE_DECISION=tri["decision"],
+                      BASE_REASON=tri["reason"], DESIGN="0", SUMMARY=str(d / "none"), CHECK_OUTCOME="",
+                      DEFAULT_MODEL="claude-opus-5-5", DEEP_MODEL="claude-fable-5-1", DEEP_EFFORT="high",
+                      HEAD_SHA=head, BASE="main", LINES="1", FILES="1", CLASSES="", REVIEWS="1", USED="7")
+        return tri, gate, tier, said
+
+    def test_a_later_push_is_sonnets_whatever_it_touches(self):
+        for path in ("notes/two.md", ".github/workflows/x.yml", "CLAUDE.md"):
+            tri, gate, tier, _ = self.steps(path=path)
+            self.assertEqual((tri["decision"], gate["run"], gate["checks"], gate["maxims"], gate["substance"],
+                              tier["decision"], tier["model"], tier["effort-arg"]),
+                             ("followup", "true", "false", "false", "false", "followup", "claude-sonnet-5-5", ""), path)
+
+    def test_the_first_push_and_the_deep_label_keep_their_tier(self):
+        self.assertEqual(self.steps(reviews=0)[0]["decision"], "default")
+        self.assertEqual(self.steps(labels="review:deep")[2]["model"], "claude-fable-5-1")
+
+    def test_past_the_date_the_old_skip_is_back_and_says_so(self):
+        tri, gate, _, said = self.steps(until="2020-01-01")
+        self.assertEqual((tri["decision"], gate["run"]), ("skip", "false"))
+        self.assertIn("::warning::the follow-up tier ended", said)
+
+    def test_the_fixers_commits_add_to_the_cap(self):
+        self.assertEqual(self.steps(reviews=4)[0]["decision"], "skip")
+        self.assertEqual(self.steps(reviews=4, fixer_commits=2)[0]["decision"], "followup")
+        self.assertEqual(self.steps(reviews=6, fixer_commits=2)[0]["decision"], "skip")
+
+    def test_a_held_pull_request_still_gets_arete_check(self):
+        _, gate, _, _ = self.steps(held=True)
+        self.assertEqual((gate["run"], gate["checks"], gate["maxims"]), ("true", "true", "false"))
 
 
 def g(root, *args):
@@ -1572,7 +1693,8 @@ class Raced(unittest.TestCase):
         reply, _ = self.raced_reply()
         r = Repo({"a.py": "1\n"})
         old = lambda: node(1, "a.py", 1, "🤖 [should] x", commit="b" * 40)
-        self.assertEqual(r.plan([self.after(old(), reply["body"], login="stranger", kind="User")]), [])
+        res = r.plan([self.after(old(), reply["body"], login="stranger", kind="User")])
+        self.assertEqual([t["status"] for t in res], ["not-taken"])
         self.assertEqual(r.plan([self.after(old(), reply["body"], login="claude")]), [])
         self.assertEqual(r.plan([self.after(old(), reply["body"], "🤖 Left for the author: unclear.")]), [])
         t = self.after(self.after(old(), reply["body"]), "Done in abc.", login="mark-brannan", kind="User", assoc="OWNER")
@@ -1631,6 +1753,48 @@ else:
     open(seen, "w").write(str(n))
     print(heads[n])
 """
+
+
+class BudgetProbe(unittest.TestCase):
+    """The step that pauses reviews when the plan is nearly spent."""
+
+    def probe(self, event, pause_at="75", install=0, code=0):
+        import yaml
+        wf = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())
+        step = next(s for s in wf["jobs"]["triage"]["steps"] if s.get("id") == "budget")
+        d = Path(tempfile.mkdtemp())
+        lines = [{"type": "system"}] + ([{"type": "rate_limit_event", "rate_limit_info": event}] if event else [])
+        (d / "reply").write_text("\n".join(map(json.dumps, lines)) + "\n")
+        (d / "npm").write_text(f"""#!/bin/bash
+[ {install} = 0 ] || exit {install}
+while [ "$1" != --prefix ]; do shift; done
+mkdir -p "$2/node_modules/.bin"
+printf '#!/bin/bash\\ncat {d}/reply\\nexit {code}\\n' > "$2/node_modules/.bin/claude"
+chmod +x "$2/node_modules/.bin/claude"
+""")
+        (d / "npm").chmod(0o755)
+        env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(d / "out"),
+               "CLAUDE_CODE_VERSION": "0", "FULLEST": step["env"]["FULLEST"], "PAUSE_AT": pause_at}
+        got = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True, env=env)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        return dict(l.split("=", 1) for l in (d / "out").read_text().splitlines()), got.stdout
+
+    @staticmethod
+    def event(week, model, status="allowed"):
+        # The shape CLI 2.1.354 prints; a model's own weekly window is under usageScopes.
+        return {"status": status, "unifiedWindows": {"seven_day": {"utilization": week, "status": status}},
+                "usageScopes": {"others": {"264d": {"utilization": model, "at_limit": False}}}}
+
+    def test_the_fullest_window_decides(self):
+        self.assertEqual(self.probe(self.event(0.06, 0.07))[0], {"used": "7", "pause": "false"})
+        self.assertEqual(self.probe(self.event(0.29, 0.75))[0], {"used": "75", "pause": "true"})
+        self.assertEqual(self.probe(self.event(0.8, 0.1))[0], {"used": "80", "pause": "true"})
+        self.assertEqual(self.probe({"status": "rejected"}, code=1)[0], {"used": "100", "pause": "true"})
+
+    def test_an_unread_probe_reviews_and_warns(self):
+        for got, out in (self.probe(None), self.probe({"status": "allowed"}), self.probe(None, install=1), self.probe(None, code=1)):
+            self.assertEqual(got, {"used": "unknown", "pause": "false"})
+            self.assertIn("::warning::plan usage probe failed", out)
 
 
 class CommitStep(unittest.TestCase):

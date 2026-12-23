@@ -76,7 +76,9 @@ name: Claude PR Review
 #   what     claude-review, claude-maxims, claude-arete, claude-substantive
 #            (triage's substantive-check) or claude-fixer (the fixer job's
 #            row has no tier)
-#   tier     triage's tier for the run (default or deep); the review's model
+#   plan_used  percent of the fullest plan window when triage read it, on
+#            claude-review's row; `unknown` when the probe failed
+#   tier     triage's tier for the run (default, deep or followup); the review's model
 #            follows it, the checks' models do not; claude-substantive's row
 #            carries the tier its verdict produced
 #   outcome  the CLI result's subtype, or "no result" when the run left none
@@ -175,12 +177,23 @@ name: Claude PR Review
 # review's model is chosen only after the check has run. The tiers:
 #
 #   skip     a `review:skip` label (no check runs either); a Dependabot PR; a
-#            lockfile-only diff. Off by
+#            lockfile-only diff; a
+#            follow-up --
+#            the bot has reviewed this pull request before -- whose changes
+#            since the last reviewed head touch no risky path's and no
+#            governing document's own lines
+#            (`followup-risky-only`; the `review:deep` label overrides it, and
+#            no recorded reviewed head to compare never skips). Off by
 #            default, for a caller to turn back on: a diff of governing
 #            documents alone (`skip-governing-docs`; the design set the
 #            mixed-loops guard names: CLAUDE.md, .claude/rules, ADRs,
-#            decisions). No skip is set from line count, nor from which paths a
-#            later push touches: content not yet reviewed is reviewed.
+#            decisions). No skip is set from line count.
+#   followup until FOLLOWUP_SONNET_UNTIL (in `env` below): every push after a
+#            pull request's first review, whatever it touches, by
+#            FOLLOWUP_MODEL and with no side checks. `review:deep` overrides
+#            it, and the fixer's commits add to `max-reviews`. Past the date
+#            the skip rule above returns by itself and every run warns.
+#            Until then that rule is off.
 #   default  the caller's `model`, no effort flag: a `form` verdict (every
 #            touched file form-only or mu), on any path; an `unknown`
 #            verdict on a pull request that touches no governing document.
@@ -197,16 +210,18 @@ name: Claude PR Review
 #
 # No path picks a tier. The risky class (anything under .github/, actions,
 # Mergify, CODEOWNERS, hooks, settings, Dockerfiles, plus any glob the caller
-# adds in `risky-paths`) is only reported, for the metrics. `deep-over-lines`
-# and `followup-risky-only` are retired: still accepted, so no caller breaks,
-# and read by nothing.
+# adds in `risky-paths`) serves the follow-up rule alone. The follow-up
+# rule lets through a push that changes a risky path or a governing document,
+# so a follow-up to a governing document is reviewed,
+# and its tier read from the check, on every run. `deep-over-lines` is
+# retired: still accepted, so no caller breaks, and read by nothing.
 #
 # Whatever the tier, a pull request gets at most `max-reviews` runs, counted
 # by the bot's comments on it and the marked summaries of reviews that ran on
 # the agent App's token; past that every push is skipped as `cap`, the
 # `review:deep` label included. A count that fails leaves the cap unenforced
 # for that run. While arete-check's not yet holds the pull request, a push
-# the cap skips still runs arete-check alone, so the
+# the cap or the follow-up rule skips still runs arete-check alone, so the
 # push that fixes its finding can release the hold.
 #
 # The tier names a model; the reviewer's family check can move it, up and
@@ -223,8 +238,8 @@ name: Claude PR Review
 # summary says which family was picked and why, and the review is told so
 # it does not flag the switch.
 #
-# Then, with the token in hand, a budget probe asks the plan's usage endpoint
-# how much of each rate window is used. Past `budget-pause-at` percent on any
+# Then, with the token in hand, a budget probe reads how much of each rate
+# window is used from the reply to a one-word Haiku run. Past `budget-pause-at` percent on any
 # window every check is skipped as `budget`, so a reviewer never spends the
 # last of a window a human session is about to need. The probe failing is
 # unknown, not full: the checks run. A skipped PR records no fingerprint, so
@@ -333,12 +348,12 @@ on:
         type: number
         default: 4
       risky-paths:
-        description: Extra risky paths, one shell glob per line (or space-separated), matched against each changed path from the repo root like `hooks/*` or `settings.*.json`; added to the built-in list, never replacing it. The class picks no tier and skips nothing; it is only reported, for the metrics. The built-in lockfile and governing-document classes are tried first, so a glob for one of those has no effect. For a repo whose hooks and settings sit at the root rather than under .claude/.
+        description: Extra risky paths, one shell glob per line (or space-separated), matched against each changed path from the repo root like `hooks/*` or `settings.*.json`; added to the built-in list, never replacing it. The class picks no tier; it serves `followup-risky-only` alone. The built-in lockfile and governing-document classes are tried first, so a glob for one of those has no effect. For a repo whose hooks and settings sit at the root rather than under .claude/.
         required: false
         type: string
         default: ''
       followup-risky-only:
-        description: Retired; read by nothing. Which paths a later push touches never decides whether it is reviewed; still accepted so callers that pass it keep working
+        description: Once the bot has reviewed a pull request, a later push is reviewed only if its changes since the last reviewed head touch a risky path's or a governing document's (CLAUDE.md, .claude/rules, ADRs, decisions, curia) own lines; the review:deep label still runs; false reviews every follow-up
         required: false
         type: boolean
         default: true
@@ -368,7 +383,7 @@ on:
         type: string
         default: ''
       fixer-max-rounds:
-        description: Fixer rounds past [easy] (the Sonnet and Opus lanes) on one pull request, counted by the fixer's own commits
+        description: Fixer rounds on one pull request, counted by the fixer's own commits. It stops the Sonnet and Opus lanes after this many rounds past [easy]; and, when the last commit is the fixer's own, every bot finding after this many rounds of any kind
         required: false
         type: number
         default: 3
@@ -389,9 +404,15 @@ on:
 
 # The risky class's built-in globs, shell `case` patterns against the path
 # from the repo root: triage's risky_path() reads this list, then the caller's
-# `risky-paths`. They are reported for the metrics and decide nothing; the
+# `risky-paths`. They feed the follow-up rule, never the tier; the
 # fixer fences no path.
 env:
+  # The last day (UTC) a later push is reviewed by the follow-up tier. Past it
+  # the tier stops by itself. followup-review-check.yml measures what the tier
+  # costs and misses on fixed dates; only the owner's yes to such a report
+  # moves this date, to the day after the next check.
+  FOLLOWUP_SONNET_UNTIL: '2026-12-30'
+  FOLLOWUP_MODEL: claude-sonnet-5-5
   RISKY_BUILTIN: >-
     .github/* action.yml */action.yml .mergify.yml CODEOWNERS
     .claude/hooks/* .claude/settings.json .claude/settings.*.json
@@ -445,6 +466,7 @@ jobs:
       checks: ${{ steps.gate.outputs.checks }}
       maxims: ${{ steps.gate.outputs.maxims }}
       decision: ${{ steps.tier.outputs.decision }}
+      used: ${{ steps.budget.outputs.used }}
       model: ${{ steps.tier.outputs.model }}
       effort-arg: ${{ steps.tier.outputs.effort-arg }}
       family: ${{ steps.tier.outputs.family }}
@@ -464,10 +486,25 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The head of the last run that posted a review, saved below beside the
+      # fingerprint; the newest prefix match is the newest reviewed head. The
+      # follow-up rule compares against it rather than the push's previous
+      # head, which may never have been reviewed (a run skipped for budget,
+      # or a pending run the concurrency group replaced).
+      - name: Find the last reviewed head
+        id: last
+        uses: actions/cache/restore@v6
+        with:
+          path: .claude-reviewed-head
+          key: claude-review-head-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          restore-keys: claude-review-head-pr${{ github.event.pull_request.number }}-
+          lookup-only: true
+
       - name: Fingerprint the PR's content
         id: fp
         env:
           BASE: ${{ github.event.pull_request.base.ref }}
+          LAST_KEY: ${{ steps.last.outputs.cache-matched-key }}
           GH_TOKEN: ${{ github.token }}
         run: |
           # Checkout runs with persist-credentials: false, so this fetch is
@@ -477,6 +514,15 @@ jobs:
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch -q origin "$BASE"
+          # The last reviewed head, for triage's follow-up rule; a force push
+          # leaves it on no branch, so checkout did not bring it. None
+          # recorded or unfetchable, triage treats the changes since as
+          # unknown and does not skip on them.
+          last=${LAST_KEY##*-}
+          if [ -n "$LAST_KEY" ] && ! git cat-file -e "$last^{commit}" 2>/dev/null; then
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch -q origin "$last" || true
+          fi
+          echo "last=${LAST_KEY:+$last}" >> "$GITHUB_OUTPUT"
           # The changed lines and file headers only: no `index` line (blob
           # ids) and no `@@` line (positions), so neither shifts when main
           # moves under an unchanged change.
@@ -500,7 +546,7 @@ jobs:
       # Whether to review, from the labels, the author and the diff alone;
       # the tier waits for substantive-check below, unless the review:deep
       # label settles it. The path classes mirror the mixed-loops guard's
-      # design set and feed the skip rules and the check's
+      # design set and feed the skip and follow-up rules and the check's
       # fail-open, never the tier on their own. Every input reaches the
       # script through env, never interpolated into it.
       - name: Triage the pull request
@@ -513,7 +559,9 @@ jobs:
           AUTHOR: ${{ github.event.pull_request.user.login }}
           SKIP_GOVERNING: ${{ inputs.skip-governing-docs }}
           MAX_REVIEWS: ${{ inputs.max-reviews }}
+          FOLLOWUP_RISKY_ONLY: ${{ inputs.followup-risky-only }}
           RISKY_PATHS: ${{ inputs.risky-paths }}
+          LAST: ${{ steps.fp.outputs.last }}
           ARETE_MARKER: '<!-- claude-review-check:arete-check -->'
           HOLD_MARKER: '<!-- claude-review-hold:arete-check -->'
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -540,7 +588,7 @@ jobs:
               or (.user.login == "mark-brannan-agent[bot]" and (.body | rtrimstr("\n") | endswith("<!-- claude-review-summary -->"))))] | length' <<<"$comments") || reviews=unknown
           fi
           mb=$(git merge-base "origin/$BASE" HEAD)
-          # The risky class, reported for the metrics:
+          # The risky class, one list for the follow-up rule:
           # the built-in globs, then the caller's `risky-paths`, each tried
           # as a shell pattern against the path from the repo root.
           risky_path() {
@@ -555,7 +603,7 @@ jobs:
             return 1
           }
           # The governing-document (design) class, for the tier's fail-open,
-          # and the skip rules.
+          # the skip rules and the follow-up rule.
           design_path() {
             case "$1" in
               CLAUDE.md|*/CLAUDE.md|.claude/rules/*|.claude/docs/*|\
@@ -591,6 +639,26 @@ jobs:
           # risky arm. quotepath=off keeps non-ASCII paths literal.
           done < <(git -c core.quotepath=off diff --no-renames --numstat "$mb" HEAD)
 
+          # The risky and governing lines changed since the last reviewed
+          # head: each risky or governing-document path in the PR's diff then
+          # or now, its changed lines against its
+          # own merge base compared the way the fingerprint compares the
+          # whole diff, so a rebase or an update from main moves nothing.
+          # `unknown` when no reviewed head is recorded or it is unfetchable.
+          own() {
+            git -c core.quotepath=off diff --no-color --no-renames --binary -U0 "$1" "$2" -- "$3" \
+              | grep -vE '^(index |@@)' || true
+          }
+          pushed_risky=unknown
+          if [ -n "${LAST:-}" ] && git cat-file -e "$LAST^{commit}" 2>/dev/null \
+             && mbb=$(git merge-base "origin/$BASE" "$LAST"); then
+            pushed_risky=0
+            while IFS= read -r f; do
+              risky_path "$f" || design_path "$f" || continue
+              [ "$(own "$mbb" "$LAST" "$f")" = "$(own "$mb" HEAD "$f")" ] || pushed_risky=$((pushed_risky + 1))
+            done < <({ git -c core.quotepath=off diff --no-renames --name-only "$mbb" "$LAST"
+                       git -c core.quotepath=off diff --no-renames --name-only "$mb" HEAD; } | sort -u)
+          fi
 
           # default here means reviewed, its tier left to substantive-check.
           decision=default reason="reviewed; the tier is substantive-check's"
@@ -607,11 +675,32 @@ jobs:
               decision=skip reason="governing documents only (a bot's comment there is evidence, never a ruling)"
             fi
           fi
-          if [ "$decision" != skip ] && [ "$reviews" != unknown ] && [ "$MAX_REVIEWS" -gt 0 ] && [ "$reviews" -ge "$MAX_REVIEWS" ]; then
-            decision=skip spend_skip=true reason="cap: $reviews reviews already on this PR (at most $MAX_REVIEWS)"
+          case " $LABELS " in *" review:deep "*) deep_label=true ;; *) deep_label=false ;; esac
+          # The follow-up tier, until its date: a push after a review is read
+          # whatever it touches, by the cheaper model. The fixer's commits add
+          # to the cap, so they do not use up the author's reviews.
+          trial=false cap=$MAX_REVIEWS
+          if [[ ! "$(date -u +%F)" > "$FOLLOWUP_SONNET_UNTIL" ]]; then
+            trial=true
+            fixes=$(git log --format=%B "$mb..HEAD" | grep -c '^Claude-Fixer-Run:' || true)
+            [ "$MAX_REVIEWS" -le 0 ] || cap=$((MAX_REVIEWS + fixes))
+          else
+            echo "::warning::the follow-up tier ended on $FOLLOWUP_SONNET_UNTIL, so later pushes may go unread; its reports are on mark-brannan/.github#177"
+          fi
+          if [ "$decision" = default ] && [ "$trial" = true ] \
+             && { [ -n "${LAST:-}" ] || { [ "$reviews" != unknown ] && [ "$reviews" -gt 0 ]; }; }; then
+            decision=followup reason="a push after a review, until $FOLLOWUP_SONNET_UNTIL"
+          fi
+          if [ "$trial" = false ] && [ "$decision" != skip ] && [ "$FOLLOWUP_RISKY_ONLY" = true ] && [ "$deep_label" = false ] \
+             && [ "$pushed_risky" = 0 ]; then
+            decision=skip spend_skip=true reason="follow-up: no risky path or governing document changed since the last reviewed head (${LAST:0:7})"
+          fi
+          if [ "$decision" != skip ] && [ "$reviews" != unknown ] && [ "$MAX_REVIEWS" -gt 0 ] && [ "$reviews" -ge "$cap" ]; then
+            decision=skip spend_skip=true reason="cap: $reviews reviews already on this PR (at most $cap)"
           fi
 
-          # A skip that saves review spend -- the cap --
+          # A skip that saves review spend -- the cap, the follow-up rule -- or
+          # the follow-up tier, which runs no side checks,
           # must not freeze arete-check's last not yet: the push that fixes
           # its finding is the one skipped (mark-brannan/wire-wright#32). While
           # its comment holds the pull request, the gate below runs
@@ -624,7 +713,7 @@ jobs:
           # when that head's diff against its merge base is this head's,
           # line positions included (a merge from main that touched none of
           # the PR's files, the queue's own update), the reading stands, and
-          # so does any release of it. Unlike the fingerprint, this
+          # so does any release of it. Unlike the fingerprint and own(), this
           # keeps the `@@` lines, so a moved line reads as new content; a
           # merge from main that shifts the PR's lines re-reads, the safe
           # side. A comment lookup that fails leaves the hold as it was; a
@@ -635,7 +724,7 @@ jobs:
               | grep -vE '^index ' || true
           }
           recheck=false
-          if [ "${spend_skip:-false}" = true ]; then
+          if [ "${spend_skip:-false}" = true ] || [ "$decision" = followup ]; then
             found=
             if [ -n "$comments" ]; then
               found=$(jq -r --arg m "$ARETE_MARKER" --arg h "$HOLD_MARKER" \
@@ -668,6 +757,7 @@ jobs:
             echo "lines=$lines"
             echo "files=$files"
             echo "reviews=$reviews"
+            echo "pushed-risky=$pushed_risky"
             echo "classes=lock=$lock design=$design docs=$docs risky=$risky code=$code"
           } >> "$GITHUB_OUTPUT"
 
@@ -686,28 +776,44 @@ jobs:
             echo "::warning::CLAUDE_CODE_OAUTH_TOKEN is not set; skipping the review"
           fi
 
-      # How full the plan's rate windows are, from the endpoint the Claude
-      # Code status line reads. Unknown is not full: a failed probe lets the
-      # review run and says so in the summary.
+      # How full the plan's rate windows are. A `claude setup-token` token may
+      # only run models: the usage endpoint the status line reads refuses it.
+      # But every model reply carries the same percentages, and the CLI prints
+      # them as a `rate_limit_event`, so a one-word Haiku run (about $0.001)
+      # reads them. It runs outside the checkout, with no tools or settings.
+      # Unknown is not full: a failed probe lets the review run, and warns.
       - name: Probe the plan budget
         id: budget
         if: (steps.triage.outputs.decision != 'skip' || steps.triage.outputs.recheck == 'true') && steps.seen.outputs.cache-hit != 'true' && steps.tok.outputs.present == 'true'
         env:
-          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_VERSION: 2.1.354
           PAUSE_AT: ${{ inputs.budget-pause-at }}
+          # The fullest window, as a whole percent; a refused run is full.
+          FULLEST: |
+            [.[] | select(.type == "rate_limit_event") | .rate_limit_info] | last // empty
+            | [(.. | objects | .utilization? | numbers), (select(.status == "rejected") | 1)]
+            | max // empty | . * 100 | round
         run: |
           set -uo pipefail
-          used=$(curl -sS -m 20 https://api.anthropic.com/api/oauth/usage \
-                   -H "Authorization: Bearer $TOKEN" -H "anthropic-beta: oauth-2025-04-20" \
-                 | jq -r '[.limits[]? | .percent] | max // empty' 2>/dev/null) || used=
+          dir=$(mktemp -d) && cd "$dir"
+          used= why= code=0
+          if ! timeout 90 npm install -q --prefix "$dir/cli" --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" >/dev/null 2>npm.txt; then
+            why="the CLI did not install: $(tail -c 300 npm.txt | tr '\n' ' ')"
+          else
+            timeout 60 "$dir/cli/node_modules/.bin/claude" -p 'Reply with: ok' --model haiku --tools "" --setting-sources "" \
+              --output-format stream-json --verbose </dev/null >out.jsonl 2>err.txt || code=$?
+            used=$(jq -rs "$FULLEST" out.jsonl 2>/dev/null) || used=
+            [ -n "$used" ] || why="the run (exit $code) reported no usage: $(tail -c 300 err.txt | tr '\n' ' ')"
+          fi
           if [ -z "$used" ]; then
             echo "used=unknown" >> "$GITHUB_OUTPUT"
             echo "pause=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::plan usage probe failed; reviewing anyway"
+            echo "::warning::plan usage probe failed, so nothing pauses at $PAUSE_AT%: $why; reviewing anyway"
             exit 0
           fi
           echo "used=$used" >> "$GITHUB_OUTPUT"
-          if [ "${used%.*}" -ge "$PAUSE_AT" ]; then
+          if [ "$used" -ge "$PAUSE_AT" ]; then
             echo "pause=true" >> "$GITHUB_OUTPUT"
           else
             echo "pause=false" >> "$GITHUB_OUTPUT"
@@ -746,6 +852,8 @@ jobs:
             fi
             checks=false checks_why="seed-home is false: no skills to run"
           fi
+          # The follow-up tier is the review alone.
+          if [ "$DECISION" = followup ]; then checks=false checks_why="a push after a review: the side checks ran on an earlier one"; fi
           # substantive-check runs whenever the review does and the tier is
           # still open: the review:deep label has already settled it.
           substance=$checks
@@ -755,9 +863,9 @@ jobs:
           # arete-check's not yet holds, so arete-check alone re-reads this
           # head, under the same fingerprint, token and budget tests the
           # review would face. A spent budget keeps the hold as it was.
-          if [ "$DECISION" = skip ] && [ "$RECHECK" = true ] && [ "$SEED_HOME" = true ] \
+          if { [ "$DECISION" = skip ] || [ "$DECISION" = followup ]; } && [ "$RECHECK" = true ] && [ "$SEED_HOME" = true ] \
              && [ "$SEEN" != true ] && [ "$TOKEN_PRESENT" = true ] && [ "$PAUSE" != true ]; then
-            checks=true maxims=false checks_why="arete-check alone: its not yet holds and the review is skipped ($REASON), so it re-reads this head"
+            checks=true maxims=false checks_why="arete-check alone: its not yet holds and no other side check runs ($REASON), so it re-reads this head"
           fi
           {
             echo "run=$run"
@@ -923,6 +1031,8 @@ jobs:
           verdict="not run" criteria=none open_note=
           if [ "$RUN" = true ] && [ "$decision" = deep ]; then
             verdict="not run: the review:deep label settles the tier"
+          elif [ "$RUN" = true ] && [ "$decision" = followup ]; then
+            verdict="not run: a push after a review"
           elif [ "$RUN" = true ]; then
             # Line 1 of the summary is the verdict; a missing file, or a
             # line 1 that is not that JSON, is unknown.
@@ -957,6 +1067,7 @@ jobs:
           fi
 
           model=$DEFAULT_MODEL effort_arg=
+          [ "$decision" != followup ] || model=$FOLLOWUP_MODEL
           if [ "$decision" = deep ]; then
             model=$DEEP_MODEL
             [ -z "$DEEP_EFFORT" ] || effort_arg="--effort $DEEP_EFFORT"
@@ -1329,7 +1440,8 @@ jobs:
           SEED_HOME: ${{ inputs.seed-home }}
           CALLER_PROMPT: ${{ inputs.prompt }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-          TIER: ${{ needs.triage.outputs.decision }}
+          # The skill knows two tiers; a follow-up is read at the default one's level.
+          TIER: ${{ needs.triage.outputs.decision == 'followup' && 'default' || needs.triage.outputs.decision }}
           FAMILY: ${{ needs.triage.outputs.family }}
           CODERS: ${{ needs.triage.outputs.coders }}
           FAMILY_WHY: ${{ needs.triage.outputs.family-why }}
@@ -1602,7 +1714,7 @@ jobs:
           what: claude-review
           model: ${{ needs.triage.outputs.model }}
           pr: ${{ github.event.pull_request.number }}
-          fields: '{"head_sha":"${{ github.event.pull_request.head.sha }}","tier":"${{ needs.triage.outputs.decision }}"}'
+          fields: '{"head_sha":"${{ github.event.pull_request.head.sha }}","tier":"${{ needs.triage.outputs.decision }}","plan_used":"${{ needs.triage.outputs.used }}"}'
 
       # The summary's one post path, checked (mark-brannan/.github#96): no
       # summary from the bot fails the job, with each refusal of a `gh pr
@@ -2296,7 +2408,7 @@ jobs:
   # stays the owner's. It reads the hold from arete-check's comment rather
   # than this run's output, so a push that runs no arete-check (a spent
   # budget, content already reviewed) keeps the hold the last reading set.
-  # A push the cap skips runs arete-check alone while
+  # A push the cap or the follow-up rule skips runs arete-check alone while
   # the hold stands (see triage), so its reading is this head's.
   #
   # Released by an approving review, submitted after the comment last
@@ -2354,8 +2466,8 @@ jobs:
   # Whether a comment or a review starts the fixer, decided here, outside the
   # fixer's concurrency group: there a burst of events that would skip could
   # cancel the pending fixer that does the work. The `if` passes only what can
-  # add work: a new thread (not a reply), a person's review with a body, a
-  # person's top-level comment that is not an agent's signed note (🤖). The first step drops any author who is
+  # add work: a new thread (not a reply), and a person's review body or
+  # top-level comment that is not an agent's signed note (🤖). The first step drops any author who is
   # not a trusted source (fixer.py `trusted`), without a reply. A new thread or
   # review goes while no review run of this head is in flight; one posted while
   # it runs is that run's fixer's, and taken here, a fix committed after the
@@ -2371,7 +2483,8 @@ jobs:
         (github.event_name == 'pull_request_review_comment' && github.event.action == 'created' &&
          !github.event.comment.in_reply_to_id) ||
         (github.event_name == 'pull_request_review' && github.event.action == 'submitted' &&
-         github.event.review.user.type == 'User' && github.event.review.body) ||
+         github.event.review.user.type == 'User' && github.event.review.body &&
+         !contains(github.event.review.body, '🤖')) ||
         (github.event_name == 'issue_comment' && github.event.action == 'created' &&
          github.event.issue.pull_request && github.event.comment.user.type == 'User' &&
          !contains(github.event.comment.body, '🤖')))
@@ -2458,7 +2571,7 @@ jobs:
   # and fixer.py routes each to a lane: [easy] (critical-review's "Easy."
   # paragraph) to Haiku; any other finding on code to Sonnet; prose, a
   # [blocker], or any finding on a governing document to Opus, told to keep
-  # what a rule requires as it is; a [decide] finding to the owner, with no
+  # what a rule requires as it is; a [decide] or judgment finding to the owner, with no
   # reply and no fix. A person's
   # top-level comment is an ask on the whole pull request (see the header),
   # routed the same way and answered in a comment. An [easy] or a
@@ -2484,12 +2597,15 @@ jobs:
   # that moves before the commit lands gets the commit on its new head, twice
   # at most; after that the reply leaves the thread to the next run.
   #
-  # Runs only behind a review this run posted, and never on its own work: an
-  # App-token commit fires `synchronize` (so its review posts again), so plan takes
-  # no bot's thread on a head whose message carries the fixer's
-  # `Claude-Fixer-Run:` trailer; a person's still goes, and so does a bot's
-  # when `Claude-Fixer-Carried-Onto:` is beside it: the fix then sits on a
-  # push no earlier review read. The trailer, not the
+  # Runs only behind a review this run posted, or on a comment. On its own
+  # work it stops after `fixer-max-rounds` rounds: an App-token
+  # commit fires `synchronize`, and a review of it can draw another fix. On a
+  # head whose message carries the fixer's `Claude-Fixer-Run:` trailer, plan
+  # takes a bot's thread only while the pull request has fewer fix commits
+  # than that, [easy] ones counted; past it the reply says the thread is left
+  # and why. A person's still goes, and so does a bot's when
+  # `Claude-Fixer-Carried-Onto:` is beside the trailer: the fix then sits on
+  # a push no earlier review read. The trailer, not the
   # event's sender, is the guard: agent sessions
   # open and push pull requests as the same App, and a sender test skipped
   # every one of them (mark-brannan/claude#356).
@@ -2543,7 +2659,7 @@ jobs:
       COMMENT: ${{ inputs.pr-number == '' && (github.event_name == 'issue_comment' || startsWith(github.event_name, 'pull_request_review')) }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       # One model per lane (fixer.py): [easy], the rest of the code, and prose,
-      # blockers and a person's finding on a governing document.
+      # blockers and any finding on a governing document.
       FIXER_MODEL: claude-haiku-5-5
       FIXER_MODEL_MECHANICAL: claude-sonnet-5-5
       FIXER_MODEL_CAREFUL: claude-opus-5-5
@@ -2902,9 +3018,10 @@ jobs:
           # every body thread for the author.
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -j '.body // ""' > "$FIXER_DIR/pr-body.md" \
             || rm -f "$FIXER_DIR/pr-body.md"
-          # Each commit's message (the round cap) and date (an ask older than
-          # the last push is the author's).
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --paginate --jq '[.[].commit | {message, date: .committer.date}]' \
+          # Each commit's message (the round cap), date (an ask older than
+          # the last push is the author's) and sha (a thread on a later push
+          # is left for that push's own run).
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --paginate --jq '[.[] | {sha, message: .commit.message, date: .commit.committer.date}]' \
             | jq -s 'add // []' > "$FIXER_DIR/commits.json"
           # Top-level comments and review bodies, both read as asks; a review
           # takes an `r` before its id, which is another number space.
@@ -3006,8 +3123,8 @@ jobs:
             --model ${{ env.FIXER_MODEL }} --effort low
             --permission-mode default
             --setting-sources user --strict-mcp-config
-            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/**),Glob,Grep,${{ steps.plan.outputs.edit-tools-easy }}"
-            --disallowedTools "Read(//proc/**),Read(./.git/**)"
+            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/tasks-easy.json),Read(/${{ env.FIXER_DIR }}/agent-easy.json),Glob,Grep,${{ steps.plan.outputs.edit-tools-easy }}"
+            --disallowedTools "Read(//proc/**),Read(./.git/**),Read(/${{ env.FIXER_DIR }}/threads.json),Read(/${{ env.FIXER_DIR }}/asks.json)"
 
       # Recorded now: every lane's run writes the same execution file.
       - if: always() && steps.agent.outputs.execution_file != ''
@@ -3040,8 +3157,8 @@ jobs:
             --model ${{ env.FIXER_MODEL_MECHANICAL }} --effort medium
             --permission-mode default
             --setting-sources user --strict-mcp-config
-            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/**),Glob,Grep,${{ steps.plan.outputs.edit-tools-mechanical }}"
-            --disallowedTools "Read(//proc/**),Read(./.git/**)"
+            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/tasks-mechanical.json),Read(/${{ env.FIXER_DIR }}/agent-mechanical.json),Glob,Grep,${{ steps.plan.outputs.edit-tools-mechanical }}"
+            --disallowedTools "Read(//proc/**),Read(./.git/**),Read(/${{ env.FIXER_DIR }}/threads.json),Read(/${{ env.FIXER_DIR }}/asks.json)"
 
       # Recorded now: every lane's run writes the same execution file.
       - if: always() && steps.agent-mechanical.outputs.execution_file != ''
@@ -3076,8 +3193,8 @@ jobs:
             --model ${{ env.FIXER_MODEL_CAREFUL }} --effort medium
             --permission-mode default
             --setting-sources user --strict-mcp-config
-            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/**),Glob,Grep,${{ steps.plan.outputs.edit-tools-careful }}"
-            --disallowedTools "Read(//proc/**),Read(./.git/**)"
+            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/tasks-careful.json),Read(/${{ env.FIXER_DIR }}/agent-careful.json),Glob,Grep,${{ steps.plan.outputs.edit-tools-careful }}"
+            --disallowedTools "Read(//proc/**),Read(./.git/**),Read(/${{ env.FIXER_DIR }}/threads.json),Read(/${{ env.FIXER_DIR }}/asks.json)"
 
       # The lanes' answers as the one list the gate reads, each lane's kept
       # only for the threads in its own task file (no agent answers for
@@ -3159,8 +3276,8 @@ jobs:
             --model ${{ steps.second.outputs.model }} --effort ${{ steps.second.outputs.effort }}
             --permission-mode default
             --setting-sources user --strict-mcp-config
-            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/**),Glob,Grep,${{ steps.second.outputs.edit-tools }}"
-            --disallowedTools "Read(//proc/**),Read(./.git/**)"
+            --allowedTools "Read(./**),Read(/${{ env.FIXER_DIR }}/tasks-second.json),Read(/${{ env.FIXER_DIR }}/agent-second.json),Glob,Grep,${{ steps.second.outputs.edit-tools }}"
+            --disallowedTools "Read(//proc/**),Read(./.git/**),Read(/${{ env.FIXER_DIR }}/threads.json),Read(/${{ env.FIXER_DIR }}/asks.json)"
 
       - if: always() && steps.agent-second.outputs.execution_file != ''
         name: Record the cost of the second pass
@@ -3625,7 +3742,7 @@ jobs:
           path: headless-run.jsonl
           overwrite: true
 
-      # The content is recorded as reviewed only once the whole
+      # The content and head are recorded as reviewed only once the whole
       # chain has landed: the review posted, the checks job did not fail (a
       # report that could not be pushed fails its step) and arete-check left
       # a readable recommendation. A failed artifact upload above does not
@@ -3654,3 +3771,13 @@ jobs:
         with:
           path: .claude-review-done
           key: claude-review-done-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+
+      - if: "!cancelled() && needs.review.result == 'success' && needs.review.outputs.posted == 'true' && (needs.checks.result == 'success' || needs.checks.result == 'skipped') && needs.checks.outputs.hold != 'broken'"
+        name: Remember the head that was reviewed
+        run: echo "${{ github.event.pull_request.head.sha }}" > .claude-reviewed-head
+
+      - if: "!cancelled() && needs.review.result == 'success' && needs.review.outputs.posted == 'true' && (needs.checks.result == 'success' || needs.checks.result == 'skipped') && needs.checks.outputs.hold != 'broken'"
+        uses: actions/cache/save@v6
+        with:
+          path: .claude-reviewed-head
+          key: claude-review-head-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
