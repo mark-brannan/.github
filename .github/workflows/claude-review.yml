@@ -762,8 +762,8 @@ jobs:
           set -uo pipefail
           dir=$(mktemp -d) && cd "$dir"
           used= why= code=0
-          if ! timeout 90 npm install -q --prefix "$dir/cli" --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" >/dev/null 2>&1; then
-            why="the CLI did not install"
+          if ! timeout 90 npm install -q --prefix "$dir/cli" --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" >/dev/null 2>npm.txt; then
+            why="the CLI did not install: $(tail -c 300 npm.txt | tr '\n' ' ')"
           else
             timeout 60 "$dir/cli/node_modules/.bin/claude" -p 'Reply with: ok' --model haiku --tools "" --setting-sources "" \
               --output-format stream-json --verbose </dev/null >out.jsonl 2>err.txt || code=$?
