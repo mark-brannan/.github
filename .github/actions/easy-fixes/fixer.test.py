@@ -668,6 +668,140 @@ class Workflow(unittest.TestCase):
         self.assertIn('[ -f "$FIXER_DIR/gate.json" ] || python3 "$SCRIPT" gate', wf[commit:])
 
 
+class ReviewCap(unittest.TestCase):
+    """A review on the agent App's token counts toward max-reviews: the
+    workflow's own posted step marks its summary, triage's own filter counts."""
+    GH = """#!/usr/bin/env python3
+import json, os, subprocess, sys
+a, store = sys.argv[1:], os.environ["STORE"]
+comments = json.load(open(store))
+path = next(x for x in a if x.startswith("repos/"))
+if path.endswith("/comments") and "/issues/comments/" not in path:
+    out = comments
+else:
+    out = next(c for c in comments if c["id"] == int(path.rsplit("/", 1)[1]))
+    if "PATCH" in a:
+        out["body"] = a[a.index("-f") + 1].removeprefix("body=")
+        json.dump(comments, open(store, "w"))
+if "--jq" in a:
+    sys.stdout.write(subprocess.run(["jq", "-r", a[a.index("--jq") + 1]], input=json.dumps(out),
+                                    capture_output=True, text=True, check=True).stdout)
+"""
+
+    def test_only_the_marked_app_summary_counts(self):
+        import yaml
+        jobs = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())["jobs"]
+        step = next(s for s in jobs["review"]["steps"] if s.get("id") == "posted")
+        triage = next(s["run"] for s in jobs["triage"]["steps"] if s.get("id") == "triage")
+        count = triage[triage.index("reviews=$(jq"):].split("|| reviews=unknown")[0]
+        app = {"login": "mark-brannan-agent[bot]"}
+        d = Path(tempfile.mkdtemp())
+        store, execution, gh = d / "comments.json", d / "exec.json", d / "gh"
+        store.write_text(json.dumps([
+            {"id": 11, "user": app, "body": "## Review\nsummary", "created_at": "2026-01-02T00:00:00Z"},
+            {"id": 12, "user": app, "body": "a session's reply", "created_at": "2026-01-02T00:00:00Z"}]))
+        execution.write_text(json.dumps([
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "u1", "name": "Bash", "input": {"command": "gh pr comment 1 --body-file -"}}]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "u1", "content": "https://github.com/o/r/pull/1#issuecomment-11"}]}}]))
+        gh.write_text(self.GH)
+        gh.chmod(0o755)
+        env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "STORE": str(store), "EXEC": str(execution),
+               "REVIEWER": app["login"], "SINCE": "2026-01-01T00:00:00Z", "PR": "1", "GITHUB_OUTPUT": str(d / "out"),
+               "POSTS": step["env"]["POSTS"], "REFUSALS": step["env"]["REFUSALS"]}
+        run = step["run"].replace("${{ github.repository }}", "o/r")
+        got = subprocess.run(["bash", "-e", "-c", run], capture_output=True, text=True, env=env)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertNotIn("::warning::", got.stdout)
+        got = subprocess.run(["bash", "-c", f'comments=$(jq -c "[.]" "$STORE"); {count}; echo "$reviews"'],
+                             capture_output=True, text=True, env=env)
+        self.assertEqual(got.stdout.strip(), "1", got.stderr)
+
+
+class FollowUpTier(unittest.TestCase):
+    """The workflow's own triage, gate and tier scripts over a real repo: a
+    push after a review is Sonnet's until the date, and the old skip after."""
+
+    def steps(self, until="2999-01-01", reviews=1, fixer_commits=0, labels="", path="notes/two.md", held=False):
+        import yaml
+        wf = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())
+        steps = {s.get("id"): s for s in wf["jobs"]["triage"]["steps"]}
+        d = Path(tempfile.mkdtemp())
+        root = str(d / "r")
+        subprocess.run(["git", "init", "-q", "-b", "main", root], check=True)
+        g(root, "commit", "-q", "--allow-empty", "-m", "base")
+        g(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        g(root, "checkout", "-q", "-b", "pr")
+        def push(name, msg):
+            (Path(root) / name).parent.mkdir(parents=True, exist_ok=True)
+            (Path(root) / name).write_text(msg)
+            g(root, "add", "-A")
+            g(root, "commit", "-q", "-m", msg)
+            return g(root, "rev-parse", "HEAD").stdout.strip()
+        first = push("notes/one.md", "one")
+        for i in range(fixer_commits):
+            push(f"notes/fix{i}.md", f"fix {i}\n\nClaude-Fixer-Run: {i}")
+        head = push(path, "two") if reviews else first
+        comments = [{"user": {"login": "claude[bot]"}, "body": "review"} for _ in range(reviews)]
+        if held:
+            comments.append({"user": {"login": "github-actions[bot]"}, "updated_at": "2026-01-01T00:00:00Z",
+                             "body": "<!-- claude-review-check:arete-check --><!-- claude-review-hold:arete-check -->"})
+        (d / "comments.json").write_text(json.dumps([comments]))
+        (d / "gh").write_text(f'#!/bin/sh\ncase "$2" in view) exit 1;; */comments) cat {d}/comments.json;; esac\n')
+        (d / "gh").chmod(0o755)
+        env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "PR": "1",
+               "RISKY_BUILTIN": wf["env"]["RISKY_BUILTIN"], "FOLLOWUP_MODEL": wf["env"]["FOLLOWUP_MODEL"],
+               "FOLLOWUP_SONNET_UNTIL": until, "GITHUB_STEP_SUMMARY": str(d / "sum")}
+        def run(step, **more):
+            out = d / f"{step}.out"
+            out.touch()
+            got = subprocess.run(["bash", "-eo", "pipefail", "-c", steps[step]["run"]], cwd=root, capture_output=True,
+                                 text=True, env={**env, **more, "GITHUB_OUTPUT": str(out)})
+            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+            return dict(x.split("=", 1) for x in out.read_text().splitlines()), got.stdout
+        tri, said = run("triage", BASE="main", PAYLOAD_LABELS=labels, AUTHOR="a", SKIP_GOVERNING="false", MAX_REVIEWS="4",
+                        FOLLOWUP_RISKY_ONLY="true", RISKY_PATHS="", LAST=first if reviews else "", HEAD_SHA=head,
+                        ARETE_MARKER="<!-- claude-review-check:arete-check -->",
+                        HOLD_MARKER="<!-- claude-review-hold:arete-check -->")
+        gate, _ = run("gate", DECISION=tri["decision"], REASON=tri["reason"], RECHECK=tri["recheck"], SEED_HOME="true",
+                      SEEN="", TOKEN_PRESENT="true", USED="7", PAUSE="false")
+        tier, _ = run("tier", RUN=gate["run"], SUBSTANCE=gate["substance"], OUTCOME=gate["outcome"], WHY=gate["why"],
+                      CHECKS=gate["checks"], CHECKS_WHY=gate["checks-why"], BASE_DECISION=tri["decision"],
+                      BASE_REASON=tri["reason"], DESIGN="0", SUMMARY=str(d / "none"), CHECK_OUTCOME="",
+                      DEFAULT_MODEL="claude-opus-5-5", DEEP_MODEL="claude-fable-5-1", DEEP_EFFORT="high",
+                      HEAD_SHA=head, BASE="main", LINES="1", FILES="1", CLASSES="", REVIEWS="1", USED="7")
+        return tri, gate, tier, said
+
+    def test_a_later_push_is_sonnets_whatever_it_touches(self):
+        for path in ("notes/two.md", ".github/workflows/x.yml", "CLAUDE.md"):
+            tri, gate, tier, _ = self.steps(path=path)
+            self.assertEqual((tri["decision"], gate["run"], gate["checks"], gate["maxims"], gate["substance"],
+                              tier["decision"], tier["model"], tier["effort-arg"]),
+                             ("followup", "true", "false", "false", "false", "followup", "claude-sonnet-5-5", ""), path)
+
+    def test_the_first_push_and_the_deep_label_keep_their_tier(self):
+        self.assertEqual(self.steps(reviews=0)[0]["decision"], "default")
+        self.assertEqual(self.steps(labels="review:deep")[2]["model"], "claude-fable-5-1")
+
+    def test_past_the_date_the_old_skip_is_back_and_says_so(self):
+        import datetime as dt
+        recent = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=3)).strftime("%Y-%m-%d")
+        for until, warns in ((recent, True), ("2020-01-01", False)):
+            tri, gate, _, said = self.steps(until=until)
+            self.assertEqual((tri["decision"], gate["run"]), ("skip", "false"))
+            self.assertEqual("::warning::the follow-up tier ended" in said, warns)
+
+    def test_the_fixers_commits_add_to_the_cap(self):
+        self.assertEqual(self.steps(reviews=4)[0]["decision"], "skip")
+        self.assertEqual(self.steps(reviews=4, fixer_commits=2)[0]["decision"], "followup")
+        self.assertEqual(self.steps(reviews=6, fixer_commits=2)[0]["decision"], "skip")
+
+    def test_a_held_pull_request_still_gets_arete_check(self):
+        _, gate, _, _ = self.steps(held=True)
+        self.assertEqual((gate["run"], gate["checks"], gate["maxims"]), ("true", "true", "false"))
+
+
 def g(root, *args):
     return subprocess.run(["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t",
                            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],

@@ -94,7 +94,7 @@ JOBS_PER_RUN = 7
 EXTRA_PER_RUN = 2
 CALLS_PER_REPO = 3
 STAMP = re.compile(r"^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
-TRIAGE = re.compile(r"^##\[notice\]review triage: (skip|default|deep) \((.*)\)\s*$")
+TRIAGE = re.compile(r"^##\[notice\]review triage: (skip|default|deep|followup) \((.*)\)\s*$")
 ARGS = re.compile(r"^\s+claude_args: ")
 EFFORT = re.compile(r"--effort\s+([a-z]+)")
 CLASSES = re.compile(r"^\s+CLASSES: ((?:[a-z]+=\d+ ?)+)$")

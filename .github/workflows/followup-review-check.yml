@@ -1,0 +1,75 @@
+name: Follow-up review check
+
+# Sonnet reviews every later push to a pull request until the date in
+# claude-review.yml's FOLLOWUP_SONNET_UNTIL, on the condition that the cost
+# and the misses are measured (#177). This is the measurement: a comment on
+# that pull request on fixed dates, listed in the script, from the data every
+# review leaves. A cron job and not a card, so nothing that tidies cards can
+# drop it. It runs daily and asks only "is a date due and not yet reported",
+# so a missed day heals on the next; most days are one API call.
+#
+# Red means a report was due and could not be made; nothing is posted then.
+# Cost: about a minute on a usage date; on a quality date also up to ten
+# Fable calls on the plan, whose measured price is in the report.
+
+on:
+  schedule:
+    - cron: "23 15 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: Act as if today were this date, YYYY-MM-DD
+        type: string
+        default: ""
+      dry-run:
+        description: Print the report in the log instead of posting it
+        type: boolean
+        default: true
+  # A change to the check tries its one outside dependency, reading another
+  # repository's usage rows with this repository's token.
+  pull_request:
+    paths:
+      - .github/scripts/followup_check.py
+      - .github/workflows/followup-review-check.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: followup-review-check-${{ github.event.pull_request.number || 'report' }}
+
+jobs:
+  access:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/followup_check.py access
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  report:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write # the comment
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Report if a date is due
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          DATE: ${{ inputs.date }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          args=()
+          if [ -n "$DATE" ]; then args+=("--date=$DATE"); fi
+          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
+          python3 .github/scripts/followup_check.py due "${args[@]}"

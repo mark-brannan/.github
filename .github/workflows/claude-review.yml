@@ -76,7 +76,9 @@ name: Claude PR Review
 #   what     claude-review, claude-maxims, claude-arete, claude-substantive
 #            (triage's substantive-check) or claude-fixer (the fixer job's
 #            row has no tier)
-#   tier     triage's tier for the run (default or deep); the review's model
+#   plan_used  percent of the fullest plan window when triage read it, on
+#            claude-review's row; `unknown` when the probe failed
+#   tier     triage's tier for the run (default, deep or followup); the review's model
 #            follows it, the checks' models do not; claude-substantive's row
 #            carries the tier its verdict produced
 #   outcome  the CLI result's subtype, or "no result" when the run left none
@@ -186,6 +188,12 @@ name: Claude PR Review
 #            documents alone (`skip-governing-docs`; the design set the
 #            mixed-loops guard names: CLAUDE.md, .claude/rules, ADRs,
 #            decisions). No skip is set from line count.
+#   followup until FOLLOWUP_SONNET_UNTIL (in `env` below): every push after a
+#            pull request's first review, whatever it touches, by
+#            FOLLOWUP_MODEL and with no side checks. `review:deep` overrides
+#            it, and the fixer's commits add to `max-reviews`. Past the date
+#            the skip rule above returns by itself, with a warning for 28 days.
+#            Until then that rule is off.
 #   default  the caller's `model`, no effort flag: a `form` verdict (every
 #            touched file form-only or mu), on any path; an `unknown`
 #            verdict on a pull request that touches no governing document.
@@ -209,7 +217,8 @@ name: Claude PR Review
 # retired: still accepted, so no caller breaks, and read by nothing.
 #
 # Whatever the tier, a pull request gets at most `max-reviews` runs, counted
-# by the bot's comments on it; past that every push is skipped as `cap`, the
+# by the bot's comments on it and the marked summaries of reviews that ran on
+# the agent App's token; past that every push is skipped as `cap`, the
 # `review:deep` label included. A count that fails leaves the cap unenforced
 # for that run. While arete-check's not yet holds the pull request, a push
 # the cap or the follow-up rule skips still runs arete-check alone, so the
@@ -398,6 +407,12 @@ on:
 # `risky-paths`. They feed the follow-up rule, never the tier; the
 # fixer fences no path.
 env:
+  # The last day (UTC) a later push is reviewed by the follow-up tier. Past it
+  # the tier stops by itself. followup-review-check.yml measures what the tier
+  # costs and misses on fixed dates; only the owner's yes to such a report
+  # moves this date, to the day after the next check.
+  FOLLOWUP_SONNET_UNTIL: '2026-12-30'
+  FOLLOWUP_MODEL: claude-sonnet-5-5
   RISKY_BUILTIN: >-
     .github/* action.yml */action.yml .mergify.yml CODEOWNERS
     .claude/hooks/* .claude/settings.json .claude/settings.*.json
@@ -451,6 +466,7 @@ jobs:
       checks: ${{ steps.gate.outputs.checks }}
       maxims: ${{ steps.gate.outputs.maxims }}
       decision: ${{ steps.tier.outputs.decision }}
+      used: ${{ steps.budget.outputs.used }}
       model: ${{ steps.tier.outputs.model }}
       effort-arg: ${{ steps.tier.outputs.effort-arg }}
       family: ${{ steps.tier.outputs.family }}
@@ -561,11 +577,15 @@ jobs:
           # The bot's comments on this PR: one per review run, plus any reply
           # to an @claude mention, so the count errs toward fewer reviews. A check's
           # brief comment (its hidden claude-review-check marker) is not a review.
+          # A review on the agent App's token posts as that App, which agent
+          # sessions comment as too, so only its summaries the `posted` step
+          # marked count.
           # Fetched once; the arete re-read below reads the same list.
           comments=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --slurp) || comments=
           reviews=unknown
           if [ -n "$comments" ]; then
-            reviews=$(jq '[.[][] | select(.user.login == "claude[bot]" and (.body | startswith("<!-- claude-review-check:") | not))] | length' <<<"$comments") || reviews=unknown
+            reviews=$(jq '[.[][] | select((.user.login == "claude[bot]" and (.body | startswith("<!-- claude-review-check:") | not))
+              or (.user.login == "mark-brannan-agent[bot]" and (.body | rtrimstr("\n") | endswith("<!-- claude-review-summary -->"))))] | length' <<<"$comments") || reviews=unknown
           fi
           mb=$(git merge-base "origin/$BASE" HEAD)
           # The risky class, one list for the follow-up rule:
@@ -656,15 +676,31 @@ jobs:
             fi
           fi
           case " $LABELS " in *" review:deep "*) deep_label=true ;; *) deep_label=false ;; esac
-          if [ "$decision" != skip ] && [ "$FOLLOWUP_RISKY_ONLY" = true ] && [ "$deep_label" = false ] \
+          # The follow-up tier, until its date: a push after a review is read
+          # whatever it touches, by the cheaper model. The fixer's commits add
+          # to the cap, so they do not use up the author's reviews.
+          trial=false cap=$MAX_REVIEWS
+          if [[ ! "$(date -u +%F)" > "$FOLLOWUP_SONNET_UNTIL" ]]; then
+            trial=true
+            fixes=$(git log --format=%B "$mb..HEAD" | grep -c '^Claude-Fixer-Run:' || true)
+            [ "$MAX_REVIEWS" -le 0 ] || cap=$((MAX_REVIEWS + fixes))
+          elif [[ ! "$(date -u +%F)" > "$(date -u -d "$FOLLOWUP_SONNET_UNTIL + 28 days" +%F)" ]]; then
+            echo "::warning::the follow-up tier ended on $FOLLOWUP_SONNET_UNTIL, so later pushes may go unread; its reports are on mark-brannan/.github#177"
+          fi
+          if [ "$decision" = default ] && [ "$trial" = true ] \
+             && { [ -n "${LAST:-}" ] || { [ "$reviews" != unknown ] && [ "$reviews" -gt 0 ]; }; }; then
+            decision=followup reason="a push after a review, until $FOLLOWUP_SONNET_UNTIL"
+          fi
+          if [ "$trial" = false ] && [ "$decision" != skip ] && [ "$FOLLOWUP_RISKY_ONLY" = true ] && [ "$deep_label" = false ] \
              && [ "$pushed_risky" = 0 ]; then
             decision=skip spend_skip=true reason="follow-up: no risky path or governing document changed since the last reviewed head (${LAST:0:7})"
           fi
-          if [ "$decision" != skip ] && [ "$reviews" != unknown ] && [ "$MAX_REVIEWS" -gt 0 ] && [ "$reviews" -ge "$MAX_REVIEWS" ]; then
-            decision=skip spend_skip=true reason="cap: $reviews reviews already on this PR (at most $MAX_REVIEWS)"
+          if [ "$decision" != skip ] && [ "$reviews" != unknown ] && [ "$MAX_REVIEWS" -gt 0 ] && [ "$reviews" -ge "$cap" ]; then
+            decision=skip spend_skip=true reason="cap: $reviews reviews already on this PR (at most $cap)"
           fi
 
-          # A skip that saves review spend -- the cap, the follow-up rule --
+          # A skip that saves review spend -- the cap, the follow-up rule -- or
+          # the follow-up tier, which runs no side checks,
           # must not freeze arete-check's last not yet: the push that fixes
           # its finding is the one skipped (mark-brannan/wire-wright#32). While
           # its comment holds the pull request, the gate below runs
@@ -688,7 +724,7 @@ jobs:
               | grep -vE '^index ' || true
           }
           recheck=false
-          if [ "${spend_skip:-false}" = true ]; then
+          if [ "${spend_skip:-false}" = true ] || [ "$decision" = followup ]; then
             found=
             if [ -n "$comments" ]; then
               found=$(jq -r --arg m "$ARETE_MARKER" --arg h "$HOLD_MARKER" \
@@ -816,6 +852,8 @@ jobs:
             fi
             checks=false checks_why="seed-home is false: no skills to run"
           fi
+          # The follow-up tier is the review alone.
+          if [ "$DECISION" = followup ]; then checks=false checks_why="a push after a review: the side checks ran on an earlier one"; fi
           # substantive-check runs whenever the review does and the tier is
           # still open: the review:deep label has already settled it.
           substance=$checks
@@ -825,9 +863,9 @@ jobs:
           # arete-check's not yet holds, so arete-check alone re-reads this
           # head, under the same fingerprint, token and budget tests the
           # review would face. A spent budget keeps the hold as it was.
-          if [ "$DECISION" = skip ] && [ "$RECHECK" = true ] && [ "$SEED_HOME" = true ] \
+          if { [ "$DECISION" = skip ] || [ "$DECISION" = followup ]; } && [ "$RECHECK" = true ] && [ "$SEED_HOME" = true ] \
              && [ "$SEEN" != true ] && [ "$TOKEN_PRESENT" = true ] && [ "$PAUSE" != true ]; then
-            checks=true maxims=false checks_why="arete-check alone: its not yet holds and the review is skipped ($REASON), so it re-reads this head"
+            checks=true maxims=false checks_why="arete-check alone: its not yet holds and no other side check runs ($REASON), so it re-reads this head"
           fi
           {
             echo "run=$run"
@@ -993,6 +1031,8 @@ jobs:
           verdict="not run" criteria=none open_note=
           if [ "$RUN" = true ] && [ "$decision" = deep ]; then
             verdict="not run: the review:deep label settles the tier"
+          elif [ "$RUN" = true ] && [ "$decision" = followup ]; then
+            verdict="not run: a push after a review"
           elif [ "$RUN" = true ]; then
             # Line 1 of the summary is the verdict; a missing file, or a
             # line 1 that is not that JSON, is unknown.
@@ -1027,6 +1067,7 @@ jobs:
           fi
 
           model=$DEFAULT_MODEL effort_arg=
+          [ "$decision" != followup ] || model=$FOLLOWUP_MODEL
           if [ "$decision" = deep ]; then
             model=$DEEP_MODEL
             [ -z "$DEEP_EFFORT" ] || effort_arg="--effort $DEEP_EFFORT"
@@ -1399,7 +1440,8 @@ jobs:
           SEED_HOME: ${{ inputs.seed-home }}
           CALLER_PROMPT: ${{ inputs.prompt }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-          TIER: ${{ needs.triage.outputs.decision }}
+          # The skill knows two tiers; a follow-up is read at the default one's level.
+          TIER: ${{ needs.triage.outputs.decision == 'followup' && 'default' || needs.triage.outputs.decision }}
           FAMILY: ${{ needs.triage.outputs.family }}
           CODERS: ${{ needs.triage.outputs.coders }}
           FAMILY_WHY: ${{ needs.triage.outputs.family-why }}
@@ -1672,7 +1714,7 @@ jobs:
           what: claude-review
           model: ${{ needs.triage.outputs.model }}
           pr: ${{ github.event.pull_request.number }}
-          fields: '{"head_sha":"${{ github.event.pull_request.head.sha }}","tier":"${{ needs.triage.outputs.decision }}"}'
+          fields: '{"head_sha":"${{ github.event.pull_request.head.sha }}","tier":"${{ needs.triage.outputs.decision }}","plan_used":"${{ needs.triage.outputs.used }}"}'
 
       # The summary's one post path, checked (mark-brannan/.github#96): no
       # summary from the bot fails the job, with each refusal of a `gh pr
@@ -1692,6 +1734,14 @@ jobs:
           WORKFLOW_REF: ${{ github.workflow_ref }}
           # Whose summary to count: the agent App's when the review ran on its token.
           REVIEWER: ${{ steps.ownkey.outputs.token != '' && 'mark-brannan-agent[bot]' || 'claude[bot]' }}
+          POSTS: |
+            ([.[] | select(.type == "assistant") | .message.content[]?
+              | select(.type == "tool_use" and .name == "Bash" and ((.input.command // "") | test("gh +pr +comment"))) | .id]) as $posts
+            | .[] | select(.type == "user") | .message.content[]?
+            | select(type == "object" and .type == "tool_result" and .is_error != true)
+            | select(.tool_use_id as $i | $posts | index($i))
+            | .content | if type == "array" then map(.text? // "") | join(" ") else tostring end
+            | scan("#issuecomment-([0-9]+)") | .[0]
           REFUSALS: |
             ([.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use")
               | {key: .id, value: {name, input}}] | from_entries) as $calls
@@ -1715,6 +1765,22 @@ jobs:
             refusals=$(jq -r "$REFUSALS" "$EXEC" 2>/dev/null) || { refusals=""; echo "::warning::the session's execution file could not be read for refusals"; }
           fi
           echo "posted=$([ "$n" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          # Mark the summary this session posted as the App, for triage's cap;
+          # its id is in what its `gh pr comment` call printed. A failure here
+          # leaves that review uncounted, never fails the review.
+          if [ "$n" -gt 0 ] && [ "$REVIEWER" = 'mark-brannan-agent[bot]' ]; then
+            marker='<!-- claude-review-summary -->'
+            ids=$(jq -r "$POSTS" "$EXEC" 2>/dev/null) || ids=""
+            marked=0
+            for id in $ids; do
+              body=$(gh api "repos/${{ github.repository }}/issues/comments/$id" \
+                       --jq "select(.user.login == \"$REVIEWER\") | .body") && [ -n "$body" ] \
+                && gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$id" \
+                     -f body="$body"$'\n\n'"$marker" >/dev/null \
+                && marked=$((marked + 1))
+            done
+            [ "$marked" -gt 0 ] || echo "::warning::could not mark this run's summary, so max-reviews will not count this review"
+          fi
           if [ "$n" -gt 0 ]; then
             [ -z "$refusals" ] || printf '%s\n' "$refusals" | sed 's/^/::notice::a refused post was rewritten and landed -- /'
             exit 0
