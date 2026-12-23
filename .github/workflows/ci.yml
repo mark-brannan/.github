@@ -157,6 +157,15 @@ jobs:
           persist-credentials: false
       - run: node --test .github/scripts/show-dont-tell.test.mjs
 
+  # The follow-up review check's suite; no network; seconds.
+  followup-check-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/followup_check.test.py
+
   # The review-metrics suite; parsing and classing only, no network; seconds.
   review-metrics-tests:
     runs-on: ubuntu-latest
@@ -178,7 +187,7 @@ jobs:
   # The single required status check. `always()` lets it evaluate when a
   # dependency failed or was skipped instead of inheriting the skip.
   ci-gate:
-    needs: [nonempty, pr-title, secret-scan, workflow-audit, complexity-tests, coverage-tests, headless-run-cost-tests, easy-fixes-tests, duplication-tests, golden-diff-tests, show-dont-tell-tests, review-metrics-tests, conflict-latency-tests]
+    needs: [nonempty, pr-title, secret-scan, workflow-audit, complexity-tests, coverage-tests, headless-run-cost-tests, easy-fixes-tests, duplication-tests, golden-diff-tests, show-dont-tell-tests, followup-check-tests, review-metrics-tests, conflict-latency-tests]
     if: always()
     permissions: {}
     uses: ./.github/workflows/ci-gate.yml
