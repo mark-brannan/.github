@@ -205,7 +205,7 @@ class Plan(unittest.TestCase):
             node(7, "a.py", 1, fence("x\n"), kind="User"),               # a User named claude
             person(8, "a.py", 1, fence("x\n"), assoc="CONTRIBUTOR"),     # a person the repo does not name
             person(9, "a.py", 1, fence("x\n"), assoc="NONE"),
-            node(3, "a.py", 1, fence("x\n"), commit="b" * 40),           # another head
+            node(3, "a.py", 1, "🤖 [should] [judgment] x", commit="b" * 40),  # another head, the owner's
             node(4, "a.py", 1, fence("x\n"), total=2),                   # answered
             node(5, "a.py", 1, fence("x\n"), resolved=True),             # resolved
             node(6, "a.py", 1, "🤖 [should] [easy] say it in words"),    # [easy], by the agent
@@ -220,7 +220,7 @@ class Plan(unittest.TestCase):
         summ.unlink(missing_ok=True)
         os.environ["GITHUB_STEP_SUMMARY"] = str(summ)
         try:
-            r.plan([node(3, "a.txt", 1, fence("x\n"), commit="b" * 40),
+            r.plan([node(3, "a.txt", 1, "🤖 [decide] x", commit="b" * 40),
                     node(5, "a.txt", 1, fence("x\n"), resolved=True),
                     node(1, "a.txt", 1, "🤖 [nit] fix it")])
         finally:
@@ -235,14 +235,29 @@ class Plan(unittest.TestCase):
         self.assertEqual(res, [])
         self.assertEqual(r.read("src/x.py"), "ok\n")
 
-    def test_a_head_the_fixer_committed_is_not_fixed_again(self):
+    def test_a_finding_on_an_earlier_head_is_answered_not_fixed(self):
         r = Repo({"a.txt": "1\n"})
-        res = r.plan([node(1, "a.txt", 1, fence("A\n"))],
-                     head_message="fix: apply 1 easy review finding(s)\n\n- u\n\nClaude-Fixer-Run: 42\n")
-        self.assertEqual(res, [])
-        self.assertEqual(r.read("a.txt"), "1\n")
-        res = r.plan([node(1, "a.txt", 1, fence("A\n"))], head_message="a human commit\n")
-        self.assertEqual(res[0]["status"], "fixed")
+        res = r.plan([node(1, "a.txt", 1, fence("A\n"), commit="b" * 40)])
+        self.assertEqual((res[0]["status"], r.read("a.txt")), ("not-taken", "1\n"))
+        r.gate([])
+        rep = r.run("report", "--gate", r.tmp("gate.json"), "--sign", SIGN)["replies"]
+        self.assertEqual([x["resolve"] for x in rep], [False])
+        self.assertIn("earlier commit", rep[0]["body"])
+
+    def test_a_finding_on_a_later_head_is_left_for_that_heads_run(self):
+        old, new = "b" * 40, "c" * 40
+        r = Repo({"a.txt": "1\n"})
+        Path(r.tmp("threads.json")).write_text(json.dumps([
+            node(1, "a.txt", 1, fence("A\n"), commit=new), node(2, "a.txt", 1, fence("B\n"), commit=old)]))
+        def taken(*shas):
+            Path(r.tmp("commits.json")).write_text(json.dumps([{"sha": s, "message": "m", "date": None} for s in shas]))
+            return [(t["thread_id"], t["status"]) for t in r.run(
+                "plan", "--threads", r.tmp("threads.json"), "--head", HEAD, "--root", r.root, "--commits", r.tmp("commits.json"))]
+        self.assertEqual(taken(old, HEAD, new), [("T2", "not-taken")])
+        # A commit a force-push dropped before this head is still an earlier one.
+        self.assertEqual(taken(HEAD, new), [("T2", "not-taken")])
+        # The head itself was dropped: which came first is unknown, so neither is answered.
+        self.assertEqual(taken(old, new), [])
 
     def test_a_bots_finding_on_a_fix_carried_onto_a_push_is_taken(self):
         r = Repo({"a.txt": "1\n"})
@@ -475,11 +490,32 @@ class Lanes(unittest.TestCase):
         self.assertEqual(r.run(*args), [])
         self.assertEqual(len(r.run(*args, "--trusted-bots", "other, some-reviewer[bot]")), 1)
 
-    def test_on_the_fixers_own_head_only_a_persons_thread_is_taken(self):
-        r = Repo({"a.py": "1\n"})
-        res = r.plan([node(1, "a.py", 1, "🤖 [should] x"), person(2, "a.py", 1, "please fix y")],
-                     head_message="fix: apply 1 review finding(s)\n\nClaude-Fixer-Run: 42\n")
-        self.assertEqual(self.lanes(res), [("T2", "agent", "mechanical")])
+    def own_head(self, message, commits, max_rounds="3"):
+        # A finding per lane from a bot, one from a person, one the owner's.
+        r = Repo({"a.py": "1\n", "b.py": "1\n", "c.py": "1\n"})
+        for name, text in (("threads.json", json.dumps([
+                node(1, "a.py", 1, "🤖 [should] x"), node(2, "b.py", 1, fence("B\n")),
+                person(3, "c.py", 1, "please fix y"), node(4, "c.py", 1, "🤖 [should] [judgment] z")])),
+                ("commits.json", json.dumps(commits)), ("head.txt", message), ("writers.txt", "mark-brannan\n")):
+            Path(r.tmp(name)).write_text(text)
+        res = r.run("plan", "--threads", r.tmp("threads.json"), "--head", HEAD, "--root", r.root,
+                    "--head-message", r.tmp("head.txt"), "--commits", r.tmp("commits.json"),
+                    "--writers", r.tmp("writers.txt"), "--max-rounds", max_rounds)
+        return {t["thread_id"]: t for t in res}
+
+    def test_on_the_fixers_own_head_a_bots_thread_is_taken_until_its_rounds_are_spent(self):
+        easy, mech = RoundCap.EASY, RoundCap.MECH
+        status = lambda res: [res[f"T{i}"]["status"] for i in (1, 2, 3, 4)]
+        self.assertEqual(status(self.own_head(easy, ["a human commit", mech, easy])),
+                         ["agent", "fixed", "agent", "owner"])
+        # Three rounds, [easy] ones counted: only the person's goes on.
+        res = self.own_head(easy, ["a human commit", mech, easy, easy])
+        self.assertEqual(status(res), ["left", "left", "agent", "owner"])
+        self.assertIn("3 of 3", res["T2"]["why"])
+        # On a person's push, or a fix carried onto one, [easy] rounds do not count.
+        for head in ("a human commit", easy + f"Claude-Fixer-Carried-Onto: {'d' * 40}\n"):
+            self.assertEqual(status(self.own_head(head, [easy, easy, easy, head])),
+                             ["agent", "fixed", "agent", "owner"])
 
     def test_a_path_the_action_resets_is_not_given_to_an_agent(self):
         r = Repo({"CLAUDE.md": "1\n", ".claude/x.md": "1\n", "a.py": "1\n"})
@@ -1526,7 +1562,8 @@ class Raced(unittest.TestCase):
         reply, _ = self.raced_reply()
         r = Repo({"a.py": "1\n"})
         old = lambda: node(1, "a.py", 1, "🤖 [should] x", commit="b" * 40)
-        self.assertEqual(r.plan([self.after(old(), reply["body"], login="stranger", kind="User")]), [])
+        res = r.plan([self.after(old(), reply["body"], login="stranger", kind="User")])
+        self.assertEqual([t["status"] for t in res], ["not-taken"])
         self.assertEqual(r.plan([self.after(old(), reply["body"], login="claude")]), [])
         self.assertEqual(r.plan([self.after(old(), reply["body"], "🤖 Left for the author: unclear.")]), [])
         t = self.after(self.after(old(), reply["body"]), "Done in abc.", login="mark-brannan", kind="User", assoc="OWNER")
