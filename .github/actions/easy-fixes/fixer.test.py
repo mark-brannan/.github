@@ -1587,6 +1587,48 @@ else:
 """
 
 
+class BudgetProbe(unittest.TestCase):
+    """The step that pauses reviews when the plan is nearly spent."""
+
+    def probe(self, event, pause_at="75", install=0, code=0):
+        import yaml
+        wf = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())
+        step = next(s for s in wf["jobs"]["triage"]["steps"] if s.get("id") == "budget")
+        d = Path(tempfile.mkdtemp())
+        lines = [{"type": "system"}] + ([{"type": "rate_limit_event", "rate_limit_info": event}] if event else [])
+        (d / "reply").write_text("\n".join(map(json.dumps, lines)) + "\n")
+        (d / "npm").write_text(f"""#!/bin/bash
+[ {install} = 0 ] || exit {install}
+while [ "$1" != --prefix ]; do shift; done
+mkdir -p "$2/node_modules/.bin"
+printf '#!/bin/bash\\ncat {d}/reply\\nexit {code}\\n' > "$2/node_modules/.bin/claude"
+chmod +x "$2/node_modules/.bin/claude"
+""")
+        (d / "npm").chmod(0o755)
+        env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(d / "out"),
+               "CLAUDE_CODE_VERSION": "0", "FULLEST": step["env"]["FULLEST"], "PAUSE_AT": pause_at}
+        got = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True, env=env)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        return dict(l.split("=", 1) for l in (d / "out").read_text().splitlines()), got.stdout
+
+    @staticmethod
+    def event(week, model, status="allowed"):
+        # The shape CLI 2.1.354 prints; a model's own weekly window is under usageScopes.
+        return {"status": status, "unifiedWindows": {"seven_day": {"utilization": week, "status": status}},
+                "usageScopes": {"others": {"264d": {"utilization": model, "at_limit": False}}}}
+
+    def test_the_fullest_window_decides(self):
+        self.assertEqual(self.probe(self.event(0.06, 0.07))[0], {"used": "7", "pause": "false"})
+        self.assertEqual(self.probe(self.event(0.29, 0.75))[0], {"used": "75", "pause": "true"})
+        self.assertEqual(self.probe(self.event(0.8, 0.1))[0], {"used": "80", "pause": "true"})
+        self.assertEqual(self.probe({"status": "rejected"}, code=1)[0], {"used": "100", "pause": "true"})
+
+    def test_an_unread_probe_reviews_and_warns(self):
+        for got, out in (self.probe(None), self.probe({"status": "allowed"}), self.probe(None, install=1), self.probe(None, code=1)):
+            self.assertEqual(got, {"used": "unknown", "pause": "false"})
+            self.assertIn("::warning::plan usage probe failed", out)
+
+
 class CommitStep(unittest.TestCase):
     """The workflow's own commit script, run on a checkout that does not hold
     the branch's new heads; they come from a git server on disk."""

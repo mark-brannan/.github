@@ -229,8 +229,8 @@ name: Claude PR Review
 # summary says which family was picked and why, and the review is told so
 # it does not flag the switch.
 #
-# Then, with the token in hand, a budget probe asks the plan's usage endpoint
-# how much of each rate window is used. Past `budget-pause-at` percent on any
+# Then, with the token in hand, a budget probe reads how much of each rate
+# window is used from the reply to a one-word Haiku run. Past `budget-pause-at` percent on any
 # window every check is skipped as `budget`, so a reviewer never spends the
 # last of a window a human session is about to need. The probe failing is
 # unknown, not full: the checks run. A skipped PR records no fingerprint, so
@@ -740,28 +740,44 @@ jobs:
             echo "::warning::CLAUDE_CODE_OAUTH_TOKEN is not set; skipping the review"
           fi
 
-      # How full the plan's rate windows are, from the endpoint the Claude
-      # Code status line reads. Unknown is not full: a failed probe lets the
-      # review run and says so in the summary.
+      # How full the plan's rate windows are. A `claude setup-token` token may
+      # only run models: the usage endpoint the status line reads refuses it.
+      # But every model reply carries the same percentages, and the CLI prints
+      # them as a `rate_limit_event`, so a one-word Haiku run (about $0.001)
+      # reads them. It runs outside the checkout, with no tools or settings.
+      # Unknown is not full: a failed probe lets the review run, and warns.
       - name: Probe the plan budget
         id: budget
         if: (steps.triage.outputs.decision != 'skip' || steps.triage.outputs.recheck == 'true') && steps.seen.outputs.cache-hit != 'true' && steps.tok.outputs.present == 'true'
         env:
-          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_VERSION: 2.1.354
           PAUSE_AT: ${{ inputs.budget-pause-at }}
+          # The fullest window, as a whole percent; a refused run is full.
+          FULLEST: |
+            [.[] | select(.type == "rate_limit_event") | .rate_limit_info] | last // empty
+            | [(.. | objects | .utilization? | numbers), (select(.status == "rejected") | 1)]
+            | max // empty | . * 100 | round
         run: |
           set -uo pipefail
-          used=$(curl -sS -m 20 https://api.anthropic.com/api/oauth/usage \
-                   -H "Authorization: Bearer $TOKEN" -H "anthropic-beta: oauth-2025-04-20" \
-                 | jq -r '[.limits[]? | .percent] | max // empty' 2>/dev/null) || used=
+          dir=$(mktemp -d) && cd "$dir"
+          used= why= code=0
+          if ! timeout 90 npm install -q --prefix "$dir/cli" --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" >/dev/null 2>&1; then
+            why="the CLI did not install"
+          else
+            timeout 60 "$dir/cli/node_modules/.bin/claude" -p 'Reply with: ok' --model haiku --tools "" --setting-sources "" \
+              --output-format stream-json --verbose </dev/null >out.jsonl 2>/dev/null || code=$?
+            used=$(jq -rs "$FULLEST" out.jsonl 2>/dev/null) || used=
+            [ -n "$used" ] || why="the run (exit $code) reported no usage"
+          fi
           if [ -z "$used" ]; then
             echo "used=unknown" >> "$GITHUB_OUTPUT"
             echo "pause=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::plan usage probe failed; reviewing anyway"
+            echo "::warning::plan usage probe failed, so nothing pauses at $PAUSE_AT%: $why; reviewing anyway"
             exit 0
           fi
           echo "used=$used" >> "$GITHUB_OUTPUT"
-          if [ "${used%.*}" -ge "$PAUSE_AT" ]; then
+          if [ "$used" -ge "$PAUSE_AT" ]; then
             echo "pause=true" >> "$GITHUB_OUTPUT"
           else
             echo "pause=false" >> "$GITHUB_OUTPUT"
