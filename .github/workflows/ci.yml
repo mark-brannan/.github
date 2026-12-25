@@ -7,8 +7,8 @@ name: CI
 # here would merge green, the exact dotfiles#198 failure mode that
 # nonempty-diff.yml itself exists to catch.
 #
-# Local path, not @main: every `uses:` below points at this repo's own
-# ./.github/workflows/*.yml, so a PR is gated on the copy it is actually
+# Self-reference, not @main: every `uses:` below points at this repo's own
+# $/.github/workflows/*.yml, so a PR is gated on the copy it is actually
 # changing. Every other repo that calls these workflows uses @main -- and
 # should, since a normal caller has no reason to trust an unmerged version
 # of someone else's shared workflow -- but self-referencing at @main here
@@ -42,13 +42,13 @@ jobs:
   nonempty:
     permissions:
       contents: read
-    uses: ./.github/workflows/nonempty-diff.yml
+    uses: $/.github/workflows/nonempty-diff.yml
 
   # The title is the squash commit's subject -- see pr-title.yml.
   pr-title:
     permissions:
       pull-requests: read
-    uses: ./.github/workflows/pr-title.yml
+    uses: $/.github/workflows/pr-title.yml
 
   # Full-history secret scan -- see secret-scan.yml for why gitleaks and
   # trufflehog are both needed and why trufflehog's redaction has to be
@@ -56,14 +56,14 @@ jobs:
   secret-scan:
     permissions:
       contents: read
-    uses: ./.github/workflows/secret-scan.yml
+    uses: $/.github/workflows/secret-scan.yml
 
   # zizmor over this repo's own workflows -- see workflow-audit.yml. The
   # PR's own pin and config, so a change to either is gated on itself.
   workflow-audit:
     permissions:
       contents: read
-    uses: ./.github/workflows/workflow-audit.yml
+    uses: $/.github/workflows/workflow-audit.yml
     with:
       config: .github/config/zizmor.yml
       ref: ${{ github.sha }}
@@ -105,7 +105,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: ./.github/workflows/complexity.yml
+    uses: $/.github/workflows/complexity.yml
 
   # The coverage engine's suite, on hand-written Cobertura reports and a stub
   # lizard; seconds. The workflow itself is not run here: this repo has no
@@ -133,7 +133,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: ./.github/workflows/duplication.yml
+    uses: $/.github/workflows/duplication.yml
 
   # The golden-diff engine's suite: synthetic PNGs in a temp repo, its three
   # libraries from the committed lockfile; seconds. The workflow itself is
@@ -190,6 +190,6 @@ jobs:
     needs: [nonempty, pr-title, secret-scan, workflow-audit, complexity-tests, coverage-tests, headless-run-cost-tests, easy-fixes-tests, duplication-tests, golden-diff-tests, show-dont-tell-tests, followup-check-tests, review-metrics-tests, conflict-latency-tests]
     if: always()
     permissions: {}
-    uses: ./.github/workflows/ci-gate.yml
+    uses: $/.github/workflows/ci-gate.yml
     with:
       results: ${{ toJSON(needs) }}

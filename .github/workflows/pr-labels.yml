@@ -126,12 +126,14 @@ jobs:
           path: shared
           sparse-checkout: .github/scripts/pr_labels.py
           sparse-checkout-cone-mode: false
+          persist-credentials: false
       - if: github.repository == 'mark-brannan/.github'
         uses: actions/checkout@v7
         with:
           path: shared
           sparse-checkout: .github/scripts/pr_labels.py
           sparse-checkout-cone-mode: false
+          persist-credentials: false
       - env:
           GH_TOKEN: ${{ steps.token.outputs.token || github.token }}
           DRY: ${{ inputs.dry-run && '--dry-run' || '' }}

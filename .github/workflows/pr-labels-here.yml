@@ -26,7 +26,7 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
-    uses: ./.github/workflows/pr-labels.yml
+    uses: $/.github/workflows/pr-labels.yml
     secrets:
       AGENT_BOT_APP_ID: ${{ secrets.AGENT_BOT_APP_ID }}
       AGENT_BOT_PRIVATE_KEY: ${{ secrets.AGENT_BOT_PRIVATE_KEY }}
