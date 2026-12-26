@@ -236,3 +236,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261222t231045z
 - The fixer's own commit is reviewed as new content and spends a max-reviews slot; the cap stays at 4, no fixer skip added Undo: add a triage skip for a head carrying Claude-Fixer-Run and no Claude-Fixer-Carried-Onto ([#177](https://github.com/mark-brannan/.github/pull/177#discussion_r5024756456)) ([#177](https://github.com/mark-brannan/.github/pull/177))
+
+### 20261226t184932z
+- complexity downloads use curl --retry 5 alone, not --retry-all-errors Undo: revert the commit ([#185](https://github.com/mark-brannan/.github/pull/185))
