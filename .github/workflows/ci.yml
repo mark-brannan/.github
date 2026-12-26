@@ -184,10 +184,19 @@ jobs:
           persist-credentials: false
       - run: python3 .github/scripts/conflict_latency.test.py
 
+  # agents-md.sh, on small trees in a temp dir; under a second.
+  agents-md-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/agents_md.test.py
+
   # The single required status check. `always()` lets it evaluate when a
   # dependency failed or was skipped instead of inheriting the skip.
   ci-gate:
-    needs: [nonempty, pr-title, secret-scan, workflow-audit, complexity-tests, coverage-tests, headless-run-cost-tests, easy-fixes-tests, duplication-tests, golden-diff-tests, show-dont-tell-tests, followup-check-tests, review-metrics-tests, conflict-latency-tests]
+    needs: [nonempty, pr-title, secret-scan, workflow-audit, complexity-tests, coverage-tests, headless-run-cost-tests, easy-fixes-tests, duplication-tests, golden-diff-tests, show-dont-tell-tests, followup-check-tests, review-metrics-tests, conflict-latency-tests, agents-md-tests]
     if: always()
     permissions: {}
     uses: $/.github/workflows/ci-gate.yml

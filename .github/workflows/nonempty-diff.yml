@@ -19,6 +19,9 @@ name: nonempty-diff
 # exempt. The script and the allowlist live in this repository, not the
 # caller's, so the step fetches them (same mechanism as prose-budget.yml);
 # a caller changes nothing. Edit the allowlist here to exempt a file type.
+#
+# A third step, on every run, fails unless project instructions live in
+# AGENTS.md and CLAUDE.md only imports them (.github/scripts/agents-md.sh).
 
 on:
   workflow_call:
@@ -49,6 +52,7 @@ jobs:
           repository: mark-brannan/.github
           ref: main
           sparse-checkout: |
+            /.github/scripts/agents-md.sh
             /.github/scripts/no-tabs.sh
             /.github/config/no-tabs-allowlist.txt
           sparse-checkout-cone-mode: false
@@ -83,3 +87,7 @@ jobs:
           bash "$SHARED/.github/scripts/no-tabs.sh" \
             "$(git merge-base "origin/$BASE" HEAD)" \
             "$SHARED/.github/config/no-tabs-allowlist.txt"
+      - name: Project instructions live in AGENTS.md
+        env:
+          SHARED: ${{ github.repository == 'mark-brannan/.github' && '.' || '.nonempty-diff-shared' }}
+        run: bash "$SHARED/.github/scripts/agents-md.sh"
