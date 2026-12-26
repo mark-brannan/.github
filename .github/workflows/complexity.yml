@@ -73,11 +73,11 @@ jobs:
           python3 -m pip install -q "lizard==$LIZARD_VERSION"
           tools="$RUNNER_TEMP/tools"
           mkdir -p "$tools"
-          curl -fsSL "https://raw.githubusercontent.com/shellspec/shellmetrics/$SHELLMETRICS_COMMIT/shellmetrics" \
+          curl -fsSL --retry 5 --connect-timeout 10 --max-time 60 "https://raw.githubusercontent.com/shellspec/shellmetrics/$SHELLMETRICS_COMMIT/shellmetrics" \
             -o "$tools/shellmetrics"
           echo "$SHELLMETRICS_SHA256  $tools/shellmetrics" | sha256sum -c -
           chmod +x "$tools/shellmetrics"
-          curl -fsSL "https://github.com/mozilla/rust-code-analysis/releases/download/$RCA_VERSION/rust-code-analysis-linux-cli-x86_64.tar.gz" \
+          curl -fsSL --retry 5 --connect-timeout 10 --max-time 60 "https://github.com/mozilla/rust-code-analysis/releases/download/$RCA_VERSION/rust-code-analysis-linux-cli-x86_64.tar.gz" \
             -o "$tools/rca.tar.gz"
           echo "$RCA_SHA256  $tools/rca.tar.gz" | sha256sum -c -
           tar -xzf "$tools/rca.tar.gz" -C "$tools" rust-code-analysis-cli
