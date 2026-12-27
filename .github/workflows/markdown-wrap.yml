@@ -29,6 +29,7 @@ permissions:
 jobs:
   markdown-wrap:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       # The CALLER's repo (workflow_call runs in the caller's context).
       - uses: actions/checkout@v7
