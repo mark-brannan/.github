@@ -242,3 +242,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261227t085827z
 - merge label on .github#186 (item 14, parent 1798309630c97bf00346d0) re-added as the agent App: diff inside brief, CI green on 9f7e137, no open threads; queue refusal was the label's identity only Undo: remove the merge label from mark-brannan/.github#186 ([#186](https://github.com/mark-brannan/.github/pull/186))
+
+### 20261227t110405z
+- refuto: a trailing comment beside code is ignored too, not only whole-line comments and docstrings Undo: strip only comments that start a line in refuto.py ([#186](https://github.com/mark-brannan/.github/pull/186#discussion_r5065885193))
