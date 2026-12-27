@@ -61,7 +61,9 @@ jobs:
       - run: npm test
 
       # npm pack runs prepack/prepare, so any build step lands in the tarball.
-      - run: npm pack --pack-destination "$RUNNER_TEMP/pack"
+      - run: |
+          mkdir -p "$RUNNER_TEMP/pack"
+          npm pack --pack-destination "$RUNNER_TEMP/pack"
 
       - uses: actions/upload-artifact@v7.0.2
         with:
