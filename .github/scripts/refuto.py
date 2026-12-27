@@ -29,7 +29,7 @@ SETTINGS = {"lakefile.toml", "lakefile.lean", "lake-manifest.json", "lean-toolch
 THEOREM = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|nonrec|noncomputable)\s+)*"
                      r"(?:theorem|lemma)\s+([^\s:({\[]+)")
 # A string or a quoted '"' is matched whole, so a comment mark inside it is not one.
-TOKEN = re.compile(r'''"(?:\\.|[^"\\])*"|'\\?"'|--|/-''', re.DOTALL)
+TOKEN = re.compile(r'''"(?:\\.|[^"\\])*"|'\\?"'|--|(?<!/)/-''', re.DOTALL)
 LIMIT = 60000  # a comment holds 65536 characters
 
 
