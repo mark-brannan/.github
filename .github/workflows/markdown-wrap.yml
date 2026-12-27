@@ -1,0 +1,50 @@
+name: markdown-wrap
+
+# Shared by every repository: every tracked .md is what mdformat would write,
+# so no review comments on how source wraps. A repository opts in with
+# .mdformat.toml at its root, which holds its options and the files left out;
+# one without it passes.
+#
+# The engine is `md-format` in mark-brannan/claude (`bin/`, single Python 3
+# file, stdlib only), which also pins the formatter's versions; this workflow
+# only fetches it and runs it, at main, so a commit hook and CI agree. In
+# mark-brannan/claude itself the PR's own copy runs, so a version bump and the
+# reflow it causes are judged together.
+#
+#     jobs:
+#       markdown:
+#         permissions:
+#           contents: read
+#         uses: mark-brannan/.github/.github/workflows/markdown-wrap.yml@main
+#
+# Cost per call: one job, installing uv and the pinned mdformat, under a
+# minute (estimated).
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  markdown-wrap:
+    runs-on: ubuntu-latest
+    steps:
+      # The CALLER's repo (workflow_call runs in the caller's context).
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: github.repository != 'mark-brannan/claude'
+        uses: actions/checkout@v7
+        with:
+          repository: mark-brannan/claude
+          ref: main
+          sparse-checkout: /bin/md-format
+          sparse-checkout-cone-mode: false
+          path: .md-format-engine
+          persist-credentials: false
+      # md-format finds uv, or has the runner's pipx fetch its pinned one.
+      - name: Markdown is wrapped
+        env:
+          ENGINE: ${{ github.repository == 'mark-brannan/claude' && 'bin/md-format' || '.md-format-engine/bin/md-format' }}
+        run: python3 "$ENGINE" --check
