@@ -61,6 +61,8 @@ def uncommented(text):
             out, at = out + text[at:token.end()], token.end()
             continue
         out, at = out + text[at:token.start()], end
+        if token[0] == "/-" and out and not out[-1].isspace():
+            out += " "  # a block comment separates tokens: `a/- c -/b` is not `ab`
         if not out or out[-1].isspace():  # what follows a comment at column 0 is still at column 0
             at = re.compile(r"[ \t]*").match(text, at).end()
     return out + text[at:]
