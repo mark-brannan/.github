@@ -239,3 +239,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261226t184932z
 - complexity downloads use curl --retry 5 alone, not --retry-all-errors Undo: revert the commit ([#185](https://github.com/mark-brannan/.github/pull/185))
+
+### 20261227t085827z
+- merge label on .github#186 (item 14, parent 1798309630c97bf00346d0) re-added as the agent App: diff inside brief, CI green on 9f7e137, no open threads; queue refusal was the label's identity only Undo: remove the merge label from mark-brannan/.github#186 ([#186](https://github.com/mark-brannan/.github/pull/186))
