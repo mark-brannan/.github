@@ -2,10 +2,10 @@
 # Tests for refuto.py. Run: python3 .github/scripts/refuto.test.py
 #
 # What matters: a theorem is a target when its declaration changed or it is new
-# to comparator.json, and not when only another theorem, a comment or a blank
-# line changed; a change outside any theorem, or to a Lake setting, makes every
-# listed theorem a target; a package below the root is read from its own
-# directory; the comment says nothing to test, refuted, unfinished or not
+# to comparator.json, and not when only another theorem, a comment, a docstring
+# or a blank line changed; a change outside any theorem, or to a Lake setting,
+# makes every listed theorem a target; a package below the root is read from its
+# own directory; the comment says nothing to test, refuted, unfinished or not
 # checked from the state the run step leaves, and always carries the marker,
 # one per package, the workflow finds it by.
 import json
@@ -62,8 +62,11 @@ class Targets(unittest.TestCase):
                               text=True, check=True).stdout.strip()
 
     def base(self, package="."):
+        self.write(("" if package == "." else package + "/") + "Demo.lean", LEAN)
+        return self.commit_package(package)
+
+    def commit_package(self, package="."):
         pre = "" if package == "." else package + "/"
-        self.write(pre + "Demo.lean", LEAN)
         self.write(pre + "lakefile.toml", 'name = "demo"\n')
         self.write(pre + "comparator.json",
                    json.dumps({"theorem_names": ["Demo.double_eq", "Demo.other"]}))
@@ -104,6 +107,40 @@ class Targets(unittest.TestCase):
         got = self.targets(base)
         self.assertEqual(got["targets"], [])
         self.assertEqual(got["why"], "no listed theorem changed")
+
+    def test_docstrings_and_block_comments_only(self):
+        for before, after in (
+                ("/-- A docstring. -/", "/-- Another. -/"),
+                ("/-- Two\nlines. -/", "/-- Two\n\nother lines. -/"),
+                ("/- a /- nested -/ one -/", "/- a /- nested -/\ntheorem -/"),
+                ("/-! Section -/", "")):
+            with self.subTest(before=before, after=after):
+                self.write("Demo.lean", LEAN.replace("-- a comment", before))
+                base = self.commit_package()
+                self.write("Demo.lean", LEAN.replace("-- a comment", after))
+                self.assertEqual(self.targets(base)["targets"], [])
+
+    def test_comment_beside_code_in_a_proof(self):
+        self.write("Demo.lean", LEAN.replace("  rfl", "  rfl -- why"))
+        base = self.commit_package()
+        self.write("Demo.lean", LEAN.replace("  rfl", "  /- because -/ rfl"))
+        self.assertEqual(self.targets(base)["targets"], [])
+
+    def test_docstring_on_the_theorem_line(self):
+        one = LEAN.replace("theorem other", "/-- doc -/ theorem other")
+        self.write("Demo.lean", one)
+        base = self.commit_package()
+        self.write("Demo.lean", one.replace("  rfl", "  norm_num"))
+        self.assertEqual(self.targets(base)["targets"], ["Demo.other"])
+
+    def test_comment_marks_that_open_no_comment_hide_no_change(self):
+        for code in ('"/-"', '"--"', "'\"' ++ \"/-\"", '"\\"/-"', "{x // x//-1 = x}"):
+            with self.subTest(code=code):
+                one = LEAN.replace("  rfl", f"  exact foo {code} rfl /- end -/")
+                self.write("Demo.lean", one)
+                base = self.commit_package()
+                self.write("Demo.lean", one.replace(" rfl /-", " trivial /-"))
+                self.assertEqual(self.targets(base)["targets"], ["Demo.other"])
 
     def test_definition_changes_every_theorem(self):
         base = self.base()
