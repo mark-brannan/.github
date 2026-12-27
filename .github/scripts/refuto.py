@@ -5,7 +5,8 @@ Usage:
   refuto.py targets --base SHA [--package DIR]
       Prints JSON {"targets": [...], "why": "..."}: the theorems of the package's
       comparator.json whose declaration this branch changes against SHA.
-  refuto.py comment --state DIR --targets FILE --run-url URL [--version V] [--minutes N]
+  refuto.py comment --state DIR --targets FILE --run-url URL [--package DIR] [--version V]
+                    [--minutes N]
       Prints the PR comment's Markdown from what the run step left in DIR.
 
 A theorem is a target when its declaration (statement or proof) changed, or it
@@ -23,7 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-MARK = "<!-- refuto-report -->"
+MARK = "<!-- refuto-report {} -->"  # one comment per package
 SETTINGS = {"lakefile.toml", "lakefile.lean", "lake-manifest.json", "lean-toolchain"}
 THEOREM = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|nonrec|noncomputable)\s+)*"
                      r"(?:theorem|lemma)\s+([^\s:({\[]+)")
@@ -44,9 +45,9 @@ def blocks(text):
             continue
         if line[:1].strip():  # column 0: a new top-level command
             found = THEOREM.match(line)
-            current = found.group(1).rstrip(".") if found else None
+            current = found.group(1).rstrip(".") if found else None  # `u.{v}`
             if current:
-                theorems.setdefault(current, "")
+                theorems.setdefault(current, "")  # A.foo and B.foo share a key
         if current:
             theorems[current] += line.rstrip() + "\n"
         else:
@@ -59,7 +60,7 @@ def named(short, names):
 
 
 def targets(base, package):
-    package = Path(package.strip("/") or ".").as_posix()
+    package = Path(package.strip("/") or ".").as_posix()  # git prints no "./"
     prefix = "" if package == "." else package + "/"
     comparator = Path(package) / "comparator.json"
     if not comparator.exists():
@@ -105,12 +106,13 @@ HEADLINES = {
 }
 
 
-def comment(state, targets_file, run_url, version, minutes):
+def comment(state, targets_file, run_url, package, version, minutes):
     picked = json.loads(Path(targets_file).read_text()) if Path(targets_file).exists() else {}
     names, why = picked.get("targets", []), picked.get("why", "")
     stage, code = read(state, "stage", "setup"), read(state, "exit", "")
     seconds = read(state, "seconds", "?")
-    out = [MARK, "### Refuto: mechanical search on the statements this PR changes", ""]
+    where = "" if package == "." else f" in `{package}`"
+    out = [MARK.format(package), f"### Refuto: mechanical search on the statements this PR changes{where}", ""]
     if stage == "none":
         out.append(f"Nothing to test: {why}.")
     elif code == "124":
@@ -143,6 +145,7 @@ def main():
     c.add_argument("--state", required=True)
     c.add_argument("--targets", required=True)
     c.add_argument("--run-url", required=True)
+    c.add_argument("--package", default=".")
     c.add_argument("--version", default="?")
     c.add_argument("--minutes", default="5")
     args = parser.parse_args()
@@ -150,7 +153,8 @@ def main():
         names, why = targets(args.base, args.package)
         print(json.dumps({"targets": names, "why": why}))
     else:
-        sys.stdout.write(comment(args.state, args.targets, args.run_url, args.version, args.minutes))
+        sys.stdout.write(comment(args.state, args.targets, args.run_url, args.package,
+                                 args.version, args.minutes))
 
 
 if __name__ == "__main__":

@@ -221,16 +221,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          PACKAGE: ${{ inputs.package }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           MINUTES: ${{ inputs.minutes }}
         run: |
           set +e -uo pipefail  # the runner starts bash with -e; every failure here is caught by hand
           state="$RUNNER_TEMP/refuto"
-          mark='<!-- refuto-report -->'
+          mark="<!-- refuto-report $PACKAGE -->"  # as refuto.py writes it
           body="$state/comment.md"
           mkdir -p "$state"
           { [ -f "$state/stage" ] && python3 .refuto-engine/.github/scripts/refuto.py comment --state "$state" \
-              --targets "$state/targets.json" --run-url "$RUN_URL" --version "$REFUTO_VERSION" \
+              --targets "$state/targets.json" --run-url "$RUN_URL" --package "$PACKAGE" \
+              --version "$REFUTO_VERSION" \
               --minutes "$MINUTES" > "$body"; } \
             || printf '%s\nRefuto: the report could not be written; see the [run](%s).\n' "$mark" "$RUN_URL" > "$body"
           tee -a "$GITHUB_STEP_SUMMARY" < "$body"

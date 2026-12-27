@@ -6,8 +6,8 @@
 # line changed; a change outside any theorem, or to a Lake setting, makes every
 # listed theorem a target; a package below the root is read from its own
 # directory; the comment says nothing to test, refuted, unfinished or not
-# checked from the state the run step leaves, and always carries the marker
-# the workflow finds it by.
+# checked from the state the run step leaves, and always carries the marker,
+# one per package, the workflow finds it by.
 import json
 import subprocess
 import sys
@@ -126,6 +126,30 @@ class Targets(unittest.TestCase):
         self.write("Elsewhere.lean", "def x := 1\n")
         self.assertEqual(self.targets(base, "pkg")["targets"], ["Demo.other"])
 
+    def test_package_written_with_dot_slash(self):
+        base = self.base("pkg")
+        self.write("pkg/lean-toolchain", "leanprover/lean4:v4.37.1\n")
+        got = self.targets(base, "./pkg")
+        self.assertEqual(got["targets"], ["Demo.double_eq", "Demo.other"])
+        self.assertIn("lean-toolchain", got["why"])
+
+    def test_same_short_name_in_two_namespaces(self):
+        two = ("namespace A\ntheorem foo : True := trivial\nend A\n"
+               "namespace B\ntheorem foo : True := trivial\nend B\n")
+        self.write("Two.lean", two)
+        self.write("comparator.json", json.dumps({"theorem_names": ["A.foo"]}))
+        base = self.commit()
+        self.write("Two.lean", two.replace("trivial", "by trivial", 1))
+        self.assertEqual(self.targets(base)["targets"], ["A.foo"])
+
+    def test_universe_polymorphic_theorem(self):
+        one = "theorem u.{v} : True := trivial\n"
+        self.write("U.lean", one)
+        self.write("comparator.json", json.dumps({"theorem_names": ["u"]}))
+        base = self.commit()
+        self.write("U.lean", one.replace("trivial", "by trivial"))
+        self.assertEqual(self.targets(base)["targets"], ["u"])
+
     def test_no_comparator(self):
         self.write("README.md", "x\n")
         base = self.commit()
@@ -142,20 +166,26 @@ class Comment(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def comment(self, targets=None, **files):
+    def comment(self, targets=None, package=".", **files):
         if targets is not None:
             (self.state / "targets.json").write_text(json.dumps(targets))
         for name, text in files.items():
             (self.state / name).write_text(text)
         return subprocess.run([sys.executable, TOOL, "comment", "--state", self.state, "--targets",
-                               self.state / "targets.json", "--run-url", "https://run", "--version", "0.1.0"],
+                               self.state / "targets.json", "--run-url", "https://run", "--version", "0.1.0",
+                               "--package", package],
                               capture_output=True, text=True, check=True).stdout
 
     def test_nothing_to_test(self):
         out = self.comment({"targets": [], "why": "no listed theorem changed"}, stage="none")
-        self.assertTrue(out.startswith("<!-- refuto-report -->\n"))
+        self.assertTrue(out.startswith("<!-- refuto-report . -->\n"))
         self.assertIn("Nothing to test: no listed theorem changed.", out)
         self.assertIn("never blocks", out)
+
+    def test_each_package_has_its_own_marker_and_heading(self):
+        out = self.comment({"targets": [], "why": "w"}, package="pkg", stage="none")
+        self.assertTrue(out.startswith("<!-- refuto-report pkg -->\n"))
+        self.assertIn("this PR changes in `pkg`", out)
 
     def test_refuted(self):
         out = self.comment({"targets": ["A.b"], "why": "changed in A.lean"}, stage="search", exit="1",
