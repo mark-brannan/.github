@@ -1747,10 +1747,14 @@ n = int(open(seen).read()) if os.path.exists(seen) else 0
 if "graphql" in sys.argv:
     got = json.load(open(sys.argv[sys.argv.index("--input") + 1]))["variables"]["input"]
     open(d + "/tries", "a").write(got["expectedHeadOid"] + "\\n")
+    if os.environ.get("NO_BRANCH"):
+        sys.exit("gh: Branch not found")
     if got["expectedHeadOid"] != heads[-1] or os.environ.get("ALWAYS_MOVES"):
         sys.exit("gh: Expected branch to point to \\"x\\" but it did not.")
     json.dump(got, open(d + "/committed.json", "w"))
     print(json.dumps({"data": {"createCommitOnBranch": {"commit": {"oid": "c" * 40}}}}))
+elif ".state" in sys.argv:
+    sys.exit("gh: HTTP 502") if os.environ.get("STATE") == "unread" else print(os.environ.get("STATE", "open"))
 else:
     n = min(n + 1, len(heads) - 1)
     open(seen, "w").write(str(n))
@@ -1813,7 +1817,7 @@ class CommitStep(unittest.TestCase):
     the branch's new heads; they come from a git server on disk."""
     TEN = Land.TEN
 
-    def step(self, heads, **env):
+    def step(self, heads, code=0, **env):
         import yaml
         wf = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())
         script = next(s["run"] for s in wf["jobs"]["fixer"]["steps"] if s.get("id") == "commit")
@@ -1853,7 +1857,7 @@ class CommitStep(unittest.TestCase):
             "GITHUB_RUN_ID": "7", "PR": "1", "SCRIPT": str(SCRIPT), "SCRIPT_SHA": sha(SCRIPT),
             "PLAN_SHA": sha(fix / "plan.json"), "SECOND_SHA": "", "GH_TOKEN": "t", "BRANCH": "b", "TARGET_SHA": first,
             "AGENT_RAN": "true", "SKIP": "", **env})
-        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertEqual(got.returncode, code, got.stdout + got.stderr)
         self.assertTrue((fix / "gate.json").exists())
         committed = d / "committed.json"
         return (dict(ln.split("=", 1) for ln in out.read_text().splitlines()),
@@ -1897,6 +1901,55 @@ class CommitStep(unittest.TestCase):
         self.assertEqual(tries, shas[:3])
         self.assertEqual(out["raced"], "true")
         self.assertEqual(gate["threads"][0]["status"], "fixed")
+
+    def test_a_pull_request_closed_mid_run_commits_nothing_and_stays_green(self):
+        out, commit, *_ = self.step([], NO_BRANCH="1", STATE="closed")
+        self.assertIsNone(commit)
+        self.assertEqual(out, {"failure": "the pull request is not open"})
+        for state in ("open", "unread"):
+            out, *_ = self.step([], code=1, NO_BRANCH="1", STATE=state)
+            self.assertEqual(out, {"failure": "createCommitOnBranch failed"})
+
+
+class TargetStep(unittest.TestCase):
+    """The fixer's first step, which runs for every event."""
+
+    def target(self, state, called="false", code=0):
+        import yaml
+        wf = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())
+        step = next(s for s in wf["jobs"]["fixer"]["steps"] if s.get("id") == "target")
+        # A re-run of a pull_request event must reach it.
+        self.assertNotIn("if", step)
+        d = Path(tempfile.mkdtemp())
+        pr = json.dumps({"state": state, "draft": False, "head": {"sha": "a" * 40, "ref": "b", "repo": {"full_name": "o/r"}}})
+        (d / "gh").write_text(f"#!/bin/sh\n[ -n '{state}' ] || exit 1\necho '{pr}'\n")
+        (d / "gh").chmod(0o755)
+        files = {k: d / k for k in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STEP_SUMMARY")}
+        for f in files.values():
+            f.touch()
+        got = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True, env={
+            **os.environ, **{k: str(v) for k, v in files.items()}, "PATH": f"{d}:{os.environ['PATH']}",
+            "GITHUB_REPOSITORY": "o/r", "PR": "1", "CALLED": called})
+        self.assertEqual(got.returncode, code, got.stdout + got.stderr)
+        return files["GITHUB_OUTPUT"].read_text(), files["GITHUB_ENV"].read_text(), got.stdout
+
+    def test_a_pull_request_that_is_not_open_is_skipped_and_says_why(self):
+        for called in ("false", "true"):
+            out, _, log = self.target("closed", called)
+            self.assertEqual(out, "skip=true\n")
+            self.assertIn("skipped (the pull request is not open)", log)
+
+    def test_an_open_one_is_pinned_only_when_the_event_does_not_carry_it(self):
+        self.assertEqual(self.target("open")[:2], ("", ""))
+        self.assertIn("head-sha=", self.target("open", "true")[0])
+
+    def test_a_failed_read_fails_the_step_only_without_an_event_to_go_on(self):
+        out, _, log = self.target("", "true", code=1)
+        self.assertEqual(out, "")
+        self.assertIn("::error::could not read pull request 1", log)
+        out, env, log = self.target("")
+        self.assertEqual((out, env), ("", ""))
+        self.assertIn("::warning::could not read pull request 1", log)
 
 
 class Report(unittest.TestCase):

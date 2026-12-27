@@ -2716,23 +2716,30 @@ jobs:
         change any of those, or that reads as undoing what the document
         says the owner decided, is left, with why, for the author.
     steps:
-      # With `pr-number`, or on a comment: there is no pull_request event, or
-      # only the comment's, so the facts the
+      # Every run skips a pull request that is not open, read live: a re-run
+      # carries its old event, and a merge may have deleted the branch.
+      # With `pr-number`, or on a comment (CALLED): there is no pull_request
+      # event, or only the comment's, so the facts the
       # job reads from it are read here, once, and the skips triage would have
-      # made (draft, fork) are made here, with a closed pull request. HEAD_SHA is pinned for the steps below, which compare
+      # made (draft, fork) are made here. HEAD_SHA is pinned for the steps below, which compare
       # the live head against it; the branch and head reach the expressions
       # through this step's outputs.
-      - if: inputs.pr-number != '' || env.COMMENT == 'true'
-        name: Resolve the chosen pull request
+      - name: Resolve the pull request
         id: target
         env:
           GH_TOKEN: ${{ github.token }}
+          CALLED: ${{ inputs.pr-number != '' || env.COMMENT == 'true' }}
         run: |
           set -uo pipefail
-          skip() { echo "skip=true" >> "$GITHUB_OUTPUT"; echo "### Claude fixer: skipped ($1)" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+          skip() { echo "skip=true" >> "$GITHUB_OUTPUT"; echo "::notice::Claude fixer: skipped ($1)"; echo "### Claude fixer: skipped ($1)" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
           case "$PR" in ''|*[!0-9]*) echo "::error::pr-number must be a pull request number"; exit 1 ;; esac
-          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR") || { echo "::error::could not read pull request $PR"; exit 1; }
+          # A pull_request event already carries the head and the branch, so
+          # there one failed read does not cost the push its fixes.
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR") || {
+            [ "$CALLED" = true ] || { echo "::warning::could not read pull request $PR; going on from the event"; exit 0; }
+            echo "::error::could not read pull request $PR"; exit 1; }
           [ "$(jq -r .state <<<"$pr")" = open ] || skip "the pull request is not open"
+          [ "$CALLED" = true ] || exit 0
           [ "$(jq -r .draft <<<"$pr")" = false ] || skip "draft"
           [ "$(jq -r .head.repo.full_name <<<"$pr")" = "$GITHUB_REPOSITORY" ] || skip "fork"
           head_sha=$(jq -r .head.sha <<<"$pr")
@@ -3549,6 +3556,13 @@ jobs:
             case "$out" in
               *"Expected branch to point to"*|*STALE_DATA*) ;;
               *)
+                # Closed or merged while the job ran (a merge can delete the
+                # branch) is not a failure; a failed read is not "closed".
+                if [ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.state')" = closed ]; then
+                  echo "failure=the pull request is not open" >> "$GITHUB_OUTPUT"
+                  echo "::notice::the pull request is not open; nothing committed"
+                  exit 0
+                fi
                 case "$out" in
                   *workflow*)
                     failed="GitHub refused a change under .github/workflows/; grant mark-brannan-agent the Workflows permission" ;;
