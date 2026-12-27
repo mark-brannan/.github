@@ -68,7 +68,7 @@ def targets(base, package):
     names = json.loads(comparator.read_text())["theorem_names"]
     old = git("show", f"{base}:{prefix}comparator.json")
     old_names = set(json.loads(old)["theorem_names"]) if old else set()
-    changed = (git("diff", "--name-only", base, "HEAD", "--", package) or "").split()
+    changed = [p for p in (git("diff", "--name-only", "-z", base, "HEAD", "--", package) or "").split("\0") if p]
     local = [p[len(prefix):] for p in changed]
     if settings := sorted(p for p in local if p in SETTINGS):
         return names, f"{', '.join(settings)} changed, so every listed theorem"

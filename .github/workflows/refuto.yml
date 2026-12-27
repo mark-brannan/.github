@@ -54,6 +54,12 @@ on:
         type: number
         default: 5
 
+# One run per pull request and package: a newer push cancels the older run, so
+# an old head's report can never replace a newer one's.
+concurrency:
+  group: refuto-${{ github.event.pull_request.number }}-${{ inputs.package }}
+  cancel-in-progress: true
+
 env:
   REFUTO_VERSION: 0.1.0
   UV_VERSION: 0.13.6
@@ -221,6 +227,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PACKAGE: ${{ inputs.package }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           MINUTES: ${{ inputs.minutes }}
@@ -235,6 +242,7 @@ jobs:
               --version "$REFUTO_VERSION" \
               --minutes "$MINUTES" > "$body"; } \
             || printf '%s\nRefuto: the report could not be written; see the [run](%s).\n' "$mark" "$RUN_URL" > "$body"
+          printf '\nTested commit: `%s`\n' "$HEAD_SHA" >> "$body"
           tee -a "$GITHUB_STEP_SUMMARY" < "$body"
           # Ours only: a comment anyone else opens with the marker is left alone.
           id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
