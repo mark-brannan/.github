@@ -239,9 +239,9 @@ name: Claude PR Review
 # it does not flag the switch.
 #
 # Then, with the token in hand, a budget probe reads how much of each rate
-# window is used from the reply to a one-word Haiku run. Past `budget-pause-at` percent on any
-# window every check is skipped as `budget`, so a reviewer never spends the
-# last of a window a human session is about to need. The probe failing is
+# window is used from the reply to a one-word Haiku run. At `budget-pause-at` percent on any
+# window every check is skipped, with a warning on the run. The default is
+# 100: reviews run until the plan itself refuses. The probe failing is
 # unknown, not full: the checks run. A skipped PR records no fingerprint, so
 # the next push is triaged afresh. A skipped run runs no substantive-check.
 # The decision and its reasons go in the job summary; nothing about triage
@@ -338,10 +338,10 @@ on:
         type: number
         default: 800
       budget-pause-at:
-        description: Percent of any plan rate window (5-hour, 7-day, per-model) at or past which the review is skipped; 100 disables
+        description: Percent of any plan rate window (5-hour, 7-day, per-model) at or past which the review is skipped; 100 skips only when a window is full
         required: false
         type: number
-        default: 75
+        default: 100
       max-reviews:
         description: Reviews the bot runs on one pull request, counted by its comments there; past this every later push is skipped, the review:deep label included, but for arete-check alone while its not yet holds the pull request; 0 disables
         required: false
@@ -815,6 +815,7 @@ jobs:
           echo "used=$used" >> "$GITHUB_OUTPUT"
           if [ "$used" -ge "$PAUSE_AT" ]; then
             echo "pause=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::no review of this push: plan usage is at $used%, and reviews pause at $PAUSE_AT%. Re-run all jobs once the window resets"
           else
             echo "pause=false" >> "$GITHUB_OUTPUT"
           fi
