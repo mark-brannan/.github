@@ -1,0 +1,67 @@
+name: Publish
+
+# Publishes the CALLING repository to npm by trusted publishing (OIDC): no
+# npm token. npm matches the ENTRY-POINT workflow's filename against the
+# trusted publisher, so the caller is a workflow of its own carrying the
+# filename configured on npmjs.com, normally publish.yml:
+#
+#     name: Publish
+#     on:
+#       workflow_dispatch:
+#     permissions:
+#       contents: read
+#       id-token: write
+#     jobs:
+#       publish:
+#         uses: mark-brannan/.github/.github/workflows/publish.yml@main
+#
+# `id-token: write` is needed in the caller and here. Calling this from
+# release-please.yml does not work: the entry point is then the release
+# workflow, and npm refuses with E404.
+#
+# The caller has a package-lock.json and an `npm test` script. A package's
+# first version cannot be published this way.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # mints the OIDC token npm verifies
+    # A dispatch can target a branch, and one named like the version would
+    # pass the check below; only a real tag publishes.
+    if: github.ref_type == 'tag'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      # Trusted publishing requires npm >= 11.5.1, newer than what ships with
+      # Node 22.
+      - run: npm install -g npm@11 # 12 refuses git dependencies by default (EALLOWGIT)
+
+      - name: Refuse to publish a tag that disagrees with package.json
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PKG=$(node -p "require('./package.json').version")
+          if [ "${TAG#v}" != "$PKG" ]; then
+            echo "tag $TAG does not match package.json version $PKG" >&2
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm test
+
+      # No NODE_AUTH_TOKEN. Authentication is the OIDC identity above.
+      - run: npm publish
