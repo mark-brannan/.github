@@ -1,0 +1,255 @@
+name: refuto
+
+# Shared by public Lean repositories: Refuto's mechanical search
+# (https://github.com/pae-labs/Refuto) on the theorems a pull request changes,
+# posted as one PR comment, replaced on each push. It looks for contradictory
+# hypotheses and, for a statement still resting on `sorry`, a counterexample.
+# It calls no model, so a run costs Actions time and nothing else.
+#
+# It informs and never blocks: every step that can fail is caught, the job
+# ends green, and callers leave it out of ci-gate's needs. A run that reaches
+# its budget (`minutes`, five by default) stops 30 s short of it, posts what
+# finished and says it is unfinished.
+#
+# Which theorems: those named in the package's comparator.json whose
+# declaration changed, or every one of them when a definition, an import or a
+# Lake setting changed (see .github/scripts/refuto.py). The engine comes from
+# this repository's main, the same mechanism as complexity.yml.
+#
+# Public repositories only: on a private one Actions minutes are billed, so
+# the job is skipped there.
+#
+# Two jobs, so the pull request's code and its dependencies' code never run
+# beside a write token: `refuto` builds and searches with `contents: read` and
+# hands its state over as an artifact; `report`, on a fresh runner, reads that
+# as data and posts it.
+#
+# Posting needs `pull-requests: write`. The `report` job declares no
+# permissions of its own (a called job asking for more than its caller grants
+# fails at startup); without the scope, as on a fork's PR, the comment is
+# skipped with a notice and the job stays green.
+#
+#     jobs:
+#       refuto:
+#         permissions:
+#           contents: read
+#           pull-requests: write
+#         uses: mark-brannan/.github/.github/workflows/refuto.yml@main
+#         with:
+#           package: .   # the Lake package holding comparator.json
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: Directory of the Lake package, relative to the repository root; it holds comparator.json.
+        type: string
+        default: "."
+      time-limit:
+        description: Refuto's limit for each check (its -t).
+        type: string
+        default: 60s
+      minutes:
+        description: The whole job's limit; the run stops 30 s before it to post what finished.
+        type: number
+        default: 5
+
+# One run per pull request and package: a newer push cancels the older run, so
+# an old head's report can never replace a newer one's.
+concurrency:
+  group: refuto-${{ github.event.pull_request.number }}-${{ inputs.package }}
+  cancel-in-progress: true
+
+env:
+  REFUTO_VERSION: 0.1.0
+  UV_VERSION: 0.13.6
+  ELAN_VERSION: v4.5.0
+  ELAN_SHA256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+
+jobs:
+  refuto:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' && !github.event.repository.private
+    timeout-minutes: ${{ inputs.minutes }}
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.clock.outputs.artifact }}
+    steps:
+      - name: Start the clock
+        id: clock
+        env:
+          MINUTES: ${{ inputs.minutes }}
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          # One artifact per package: a caller may run this once for each.
+          echo "artifact=refuto-$(printf %s "$PACKAGE" | sha256sum | cut -c1-8)" >> "$GITHUB_OUTPUT"
+          echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          echo "BUDGET_SECONDS=$(( MINUTES * 60 - 30 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - if: github.repository != 'mark-brannan/.github'
+        uses: actions/checkout@v7
+        with:
+          repository: mark-brannan/.github
+          ref: main
+          sparse-checkout: |
+            /.github/scripts/refuto.py
+          sparse-checkout-cone-mode: false
+          path: .refuto-engine
+          persist-credentials: false
+      - name: Pick the targets
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PACKAGE: ${{ inputs.package }}
+          SELF: ${{ github.repository == 'mark-brannan/.github' }}
+        run: |
+          set +e -uo pipefail  # the runner starts bash with -e; every failure here is caught by hand
+          state="$RUNNER_TEMP/refuto"
+          engine=.refuto-engine/.github/scripts/refuto.py
+          if [ "$SELF" = true ]; then engine=.github/scripts/refuto.py; fi
+          mkdir -p "$state"
+          python3 "$engine" targets --base "$BASE" --package "$PACKAGE" > "$state/targets.json" 2> "$state/output"
+          code=$?
+          cat "$state/targets.json" "$state/output"
+          if [ "$code" -ne 0 ]; then
+            echo targets > "$state/stage"; echo "$code" > "$state/exit"; rm -f "$state/targets.json"
+          fi
+      - name: Build and search
+        env:
+          PACKAGE: ${{ inputs.package }}
+          TIME_LIMIT: ${{ inputs.time-limit }}
+        run: |
+          set +e -uo pipefail  # the runner starts bash with -e; every failure here is caught by hand
+          state="$RUNNER_TEMP/refuto"
+          left() { echo $(( STARTED + BUDGET_SECONDS - $(date +%s) )); }
+          # stage NAME CMD...: run CMD within what is left of the budget; on failure keep its output and stop.
+          stage() {
+            name=$1; shift
+            echo "$name" > "$state/stage"
+            budget=$(left)
+            if [ "$budget" -le 0 ]; then echo 124 > "$state/exit"; return 1; fi
+            timeout -k 5 "$budget" "$@" > "$state/stage.log" 2>&1
+            code=$?
+            echo "$code" > "$state/exit"
+            cat "$state/stage.log"
+            if [ "$code" -ne 0 ]; then tail -c 20000 "$state/stage.log" > "$state/output"; return 1; fi
+          }
+          finish() { echo $(( $(date +%s) - STARTED )) > "$state/seconds"; exit 0; }
+          if [ ! -f "$state/targets.json" ]; then finish; fi
+          mapfile -t targets < <(jq -r '.targets[]' "$state/targets.json")
+          if [ "${#targets[@]}" -eq 0 ]; then echo none > "$state/stage"; finish; fi
+
+          setup() {
+            set -eo pipefail
+            if ! command -v bwrap > /dev/null; then
+              sudo apt-get install -y -q --no-install-recommends bubblewrap \
+                || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends bubblewrap; }
+            fi
+            # Ubuntu 24.04 keeps unprivileged user namespaces from bubblewrap unless this is off.
+            sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+            python3 -m pip install -q "uv==$UV_VERSION"
+            elan="$RUNNER_TEMP/elan"
+            mkdir -p "$elan"
+            curl -fsSL --retry 5 --connect-timeout 10 --max-time 60 -o "$elan/elan.tar.gz" \
+              "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz"
+            echo "$ELAN_SHA256  $elan/elan.tar.gz" | sha256sum -c -
+            tar -xzf "$elan/elan.tar.gz" -C "$elan" elan-init
+            "$elan/elan-init" -y --default-toolchain none --no-modify-path
+          }
+          export -f setup
+          stage setup bash -c setup || finish
+          export PATH="$HOME/.elan/bin:$HOME/.local/bin:$PATH"
+
+          build() {
+            set -eo pipefail
+            cd "$PACKAGE"
+            if grep -q '"mathlib"' lake-manifest.json 2> /dev/null; then lake exe cache get; fi
+            lake build
+          }
+          export -f build
+          stage build bash -c build || finish
+
+          args=()
+          for t in "${targets[@]}"; do args+=(--target "$t"); done
+          echo search > "$state/stage"
+          budget=$(left)
+          if [ "$budget" -le 0 ]; then echo 124 > "$state/exit"; finish; fi
+          REFUTO_STAGE0_RUNTIME=bwrap REFUTO_STAGE0_WORK="$state/work" \
+            timeout -k 5 "$budget" uvx --python 3.14 "refuto@$REFUTO_VERSION" test "$PACKAGE" "${args[@]}" \
+            --run-dir "$state/run" --jobs 4 -t "$TIME_LIMIT" > "$state/output" 2> "$state/progress.log"
+          code=$?
+          echo "$code" > "$state/exit"
+          cat "$state/progress.log" "$state/output"
+          if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then
+            { tail -c 8000 "$state/progress.log"; echo; cat "$state/output"; } > "$state/both"
+            mv "$state/both" "$state/output"
+          fi
+          finish
+      - name: Hand over the state and Refuto's run record
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ steps.clock.outputs.artifact }}
+          path: |
+            ${{ runner.temp }}/refuto
+            !${{ runner.temp }}/refuto/work
+          if-no-files-found: ignore
+          retention-days: 30
+
+  report:
+    needs: refuto
+    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.repository.private }}
+    timeout-minutes: 3
+    steps:
+      # main's engine, never the pull request's: this job holds the write token.
+      - uses: actions/checkout@v7
+        continue-on-error: true
+        with:
+          repository: mark-brannan/.github
+          ref: main
+          sparse-checkout: |
+            /.github/scripts/refuto.py
+          sparse-checkout-cone-mode: false
+          path: .refuto-engine
+          persist-credentials: false
+      - if: needs.refuto.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: ${{ needs.refuto.outputs.artifact }}
+          path: ${{ runner.temp }}/refuto
+      - name: Post the summary on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PACKAGE: ${{ inputs.package }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          set +e -uo pipefail  # the runner starts bash with -e; every failure here is caught by hand
+          state="$RUNNER_TEMP/refuto"
+          mark="<!-- refuto-report $PACKAGE -->"  # as refuto.py writes it
+          body="$state/comment.md"
+          mkdir -p "$state"
+          { [ -f "$state/stage" ] && python3 .refuto-engine/.github/scripts/refuto.py comment --state "$state" \
+              --targets "$state/targets.json" --run-url "$RUN_URL" --package "$PACKAGE" \
+              --version "$REFUTO_VERSION" \
+              --minutes "$MINUTES" > "$body"; } \
+            || printf '%s\nRefuto: the report could not be written; see the [run](%s).\n' "$mark" "$RUN_URL" > "$body"
+          printf '\nTested commit: `%s`\n' "$HEAD_SHA" >> "$body"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$body"
+          # Ours only: a comment anyone else opens with the marker is left alone.
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+            --jq "[.[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$mark\"))) | .id] | first // empty" \
+            2>/dev/null | head -n1 || true)
+          if [ -n "$id" ] && gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@"$body" > /dev/null; then
+            exit 0
+          fi
+          gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@"$body" > /dev/null \
+            || echo "::notice::refuto: could not comment (needs pull-requests: write); the report is in the job summary."
