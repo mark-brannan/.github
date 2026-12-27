@@ -1761,10 +1761,12 @@ else:
 class BudgetProbe(unittest.TestCase):
     """The step that pauses reviews when the plan is nearly spent."""
 
-    def probe(self, event, pause_at="75", install=0, code=0):
+    def probe(self, event, pause_at=None, install=0, code=0):
         import yaml
         wf = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())
         step = next(s for s in wf["jobs"]["triage"]["steps"] if s.get("id") == "budget")
+        # YAML 1.1 reads the key `on` as True.
+        pause_at = pause_at or str(wf[True]["workflow_call"]["inputs"]["budget-pause-at"]["default"])
         d = Path(tempfile.mkdtemp())
         lines = [{"type": "system"}] + ([{"type": "rate_limit_event", "rate_limit_info": event}] if event else [])
         (d / "reply").write_text("\n".join(map(json.dumps, lines)) + "\n")
@@ -1788,11 +1790,17 @@ chmod +x "$2/node_modules/.bin/claude"
         return {"status": status, "unifiedWindows": {"seven_day": {"utilization": week, "status": status}},
                 "usageScopes": {"others": {"264d": {"utilization": model, "at_limit": False}}}}
 
-    def test_the_fullest_window_decides(self):
-        self.assertEqual(self.probe(self.event(0.06, 0.07))[0], {"used": "7", "pause": "false"})
-        self.assertEqual(self.probe(self.event(0.29, 0.75))[0], {"used": "75", "pause": "true"})
-        self.assertEqual(self.probe(self.event(0.8, 0.1))[0], {"used": "80", "pause": "true"})
-        self.assertEqual(self.probe({"status": "rejected"}, code=1)[0], {"used": "100", "pause": "true"})
+    def test_reviews_run_until_a_window_is_full(self):
+        self.assertEqual(self.probe(self.event(0.87, 0.99)), ({"used": "99", "pause": "false"}, ""))
+        for event, code in ((self.event(0.29, 1), 0), ({"status": "rejected"}, 1)):
+            got, out = self.probe(event, code=code)
+            self.assertEqual(got, {"used": "100", "pause": "true"})
+            self.assertIn("::warning::no review of this push", out)
+
+    def test_a_caller_can_pause_earlier_and_the_fullest_window_decides(self):
+        self.assertEqual(self.probe(self.event(0.06, 0.07), "75")[0], {"used": "7", "pause": "false"})
+        self.assertEqual(self.probe(self.event(0.29, 0.75), "75")[0], {"used": "75", "pause": "true"})
+        self.assertEqual(self.probe(self.event(0.8, 0.1), "75")[0], {"used": "80", "pause": "true"})
 
     def test_an_unread_probe_reviews_and_warns(self):
         for got, out in (self.probe(None), self.probe({"status": "allowed"}), self.probe(None, install=1), self.probe(None, code=1)):
