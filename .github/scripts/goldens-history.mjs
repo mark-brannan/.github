@@ -169,7 +169,7 @@ const md = [
   '|---|---|---|---|---|---|---|',
   ...rows.map(
     (r) =>
-      `| ${r.commit} | ${r.pr ? `#${r.pr}` : ''} | ${name(r).replace(/\.png$/i, '')} | ${ssimCell(r)} | ${fracs(r).join(' | ')} | ${r.grade} |`,
+      `| ${r.commit} | ${r.pr ? `#${r.pr}` : ''} | ${name(r).replace(/\.png$/i, '').replace(/\|/g, '\\|')} | ${ssimCell(r)} | ${fracs(r).join(' | ')} | ${r.grade} |`,
   ),
 ].join('\n');
 writeFileSync(join(OUT_DIR, 'history.md'), md + '\n');
