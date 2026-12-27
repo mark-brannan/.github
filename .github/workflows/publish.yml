@@ -29,11 +29,12 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  # Runs dependency code (install scripts, tests, prepack), so it holds no
+  # id-token: a compromised dependency cannot mint an OIDC token here.
+  build:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write # mints the OIDC token npm verifies
     # A dispatch can target a branch, and one named like the version would
     # pass the check below; only a real tag publishes.
     if: github.ref_type == 'tag'
@@ -45,11 +46,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org
-
-      # Trusted publishing requires npm >= 11.5.1, newer than what ships with
-      # Node 22.
-      - run: npm install -g npm@11 # 12 refuses git dependencies by default (EALLOWGIT)
 
       - name: Refuse to publish a tag that disagrees with package.json
         run: |
@@ -63,5 +59,38 @@ jobs:
       - run: npm ci
       - run: npm test
 
+      # npm pack runs prepack/prepare, so any build step lands in the tarball.
+      - run: npm pack --pack-destination "$RUNNER_TEMP/pack"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: ${{ runner.temp }}/pack/*.tgz
+          if-no-files-found: error
+
+  # Holds id-token: write but checks out and installs nothing: it only
+  # publishes the tarball built above.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # mints the OIDC token npm verifies
+    if: github.ref_type == 'tag'
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      # Trusted publishing requires npm >= 11.5.1, newer than what ships with
+      # Node 22.
+      - run: npm install -g npm@11 # 12 refuses git dependencies by default (EALLOWGIT)
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: ${{ runner.temp }}/pack
+
       # No NODE_AUTH_TOKEN. Authentication is the OIDC identity above.
-      - run: npm publish
+      - run: npm publish "$RUNNER_TEMP"/pack/*.tgz --ignore-scripts
