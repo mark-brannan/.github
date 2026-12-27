@@ -19,10 +19,15 @@ name: refuto
 # Public repositories only: on a private one Actions minutes are billed, so
 # the job is skipped there.
 #
-# Posting needs `pull-requests: write`. This job declares no permissions of
-# its own (a called job asking for more than its caller grants fails at
-# startup); without the scope, as on a fork's PR, the comment is skipped with
-# a notice and the job stays green.
+# Two jobs, so the pull request's code and its dependencies' code never run
+# beside a write token: `refuto` builds and searches with `contents: read` and
+# hands its state over as an artifact; `report`, on a fresh runner, reads that
+# as data and posts it.
+#
+# Posting needs `pull-requests: write`. The `report` job declares no
+# permissions of its own (a called job asking for more than its caller grants
+# fails at startup); without the scope, as on a fork's PR, the comment is
+# skipped with a notice and the job stays green.
 #
 #     jobs:
 #       refuto:
@@ -60,11 +65,19 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request' && !github.event.repository.private
     timeout-minutes: ${{ inputs.minutes }}
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.clock.outputs.artifact }}
     steps:
       - name: Start the clock
+        id: clock
         env:
           MINUTES: ${{ inputs.minutes }}
+          PACKAGE: ${{ inputs.package }}
         run: |
+          # One artifact per package: a caller may run this once for each.
+          echo "artifact=refuto-$(printf %s "$PACKAGE" | sha256sum | cut -c1-8)" >> "$GITHUB_OUTPUT"
           echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
           echo "BUDGET_SECONDS=$(( MINUTES * 60 - 30 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
@@ -91,7 +104,6 @@ jobs:
           state="$RUNNER_TEMP/refuto"
           engine=.refuto-engine/.github/scripts/refuto.py
           if [ "$SELF" = true ]; then engine=.github/scripts/refuto.py; fi
-          echo "ENGINE=$engine" >> "$GITHUB_ENV"
           mkdir -p "$state"
           python3 "$engine" targets --base "$BASE" --package "$PACKAGE" > "$state/targets.json" 2> "$state/output"
           code=$?
@@ -170,8 +182,41 @@ jobs:
             mv "$state/both" "$state/output"
           fi
           finish
-      - name: Post the summary on the pull request
+      - name: Hand over the state and Refuto's run record
         if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ steps.clock.outputs.artifact }}
+          path: |
+            ${{ runner.temp }}/refuto
+            !${{ runner.temp }}/refuto/work
+          if-no-files-found: ignore
+          retention-days: 30
+
+  report:
+    needs: refuto
+    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.repository.private }}
+    timeout-minutes: 3
+    steps:
+      # main's engine, never the pull request's: this job holds the write token.
+      - uses: actions/checkout@v7
+        continue-on-error: true
+        with:
+          repository: mark-brannan/.github
+          ref: main
+          sparse-checkout: |
+            /.github/scripts/refuto.py
+          sparse-checkout-cone-mode: false
+          path: .refuto-engine
+          persist-credentials: false
+      - if: needs.refuto.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: ${{ needs.refuto.outputs.artifact }}
+          path: ${{ runner.temp }}/refuto
+      - name: Post the summary on the pull request
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -183,9 +228,10 @@ jobs:
           state="$RUNNER_TEMP/refuto"
           mark='<!-- refuto-report -->'
           body="$state/comment.md"
-          python3 "${ENGINE:-.refuto-engine/.github/scripts/refuto.py}" comment --state "$state" \
-            --targets "$state/targets.json" --run-url "$RUN_URL" --version "$REFUTO_VERSION" \
-            --minutes "$MINUTES" > "$body" \
+          mkdir -p "$state"
+          { [ -f "$state/stage" ] && python3 .refuto-engine/.github/scripts/refuto.py comment --state "$state" \
+              --targets "$state/targets.json" --run-url "$RUN_URL" --version "$REFUTO_VERSION" \
+              --minutes "$MINUTES" > "$body"; } \
             || printf '%s\nRefuto: the report could not be written; see the [run](%s).\n' "$mark" "$RUN_URL" > "$body"
           tee -a "$GITHUB_STEP_SUMMARY" < "$body"
           # Ours only: a comment anyone else opens with the marker is left alone.
@@ -197,11 +243,3 @@ jobs:
           fi
           gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@"$body" > /dev/null \
             || echo "::notice::refuto: could not comment (needs pull-requests: write); the report is in the job summary."
-      - name: Upload Refuto's run record
-        if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: refuto
-          path: ${{ runner.temp }}/refuto/run
-          if-no-files-found: ignore
-          retention-days: 30
