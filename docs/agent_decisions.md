@@ -245,3 +245,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261227t110405z
 - refuto: a trailing comment beside code is ignored too, not only whole-line comments and docstrings Undo: strip only comments that start a line in refuto.py ([#186](https://github.com/mark-brannan/.github/pull/186#discussion_r5065885193))
+
+### 20261227t223719z
+- shared publish.yml takes no inputs; one caller needs none tested on xylarium's next release; no release cut just to test ([#192](https://github.com/mark-brannan/.github/pull/192))
