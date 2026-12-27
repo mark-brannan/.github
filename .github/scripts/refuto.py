@@ -13,9 +13,9 @@ A theorem is a target when its declaration (statement or proof) changed, or it
 is new to comparator.json. A change to anything else Lean reads -- a definition,
 an import, a namespace, lakefile, lake-manifest.json or lean-toolchain -- can
 change what every statement means, so it makes every listed theorem a target.
-Line comments and blank lines are ignored. Declarations are found by text:
-a top-level command starts at column 0, and its body is everything up to the
-next one.
+Comments, docstrings and blank lines are ignored. Declarations are found by
+text: a top-level command starts at column 0, and its body is everything up to
+the next one.
 """
 import argparse
 import json
@@ -28,6 +28,8 @@ MARK = "<!-- refuto-report {} -->"  # one comment per package
 SETTINGS = {"lakefile.toml", "lakefile.lean", "lake-manifest.json", "lean-toolchain"}
 THEOREM = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|nonrec|noncomputable)\s+)*"
                      r"(?:theorem|lemma)\s+([^\s:({\[]+)")
+# A string or a quoted '"' is matched whole, so a comment mark inside it is not one.
+TOKEN = re.compile(r'''"(?:\\.|[^"\\])*"|'\\?"'|--|/-''', re.DOTALL)
 LIMIT = 60000  # a comment holds 65536 characters
 
 
@@ -36,12 +38,39 @@ def git(*args):
     return done.stdout if done.returncode == 0 else None
 
 
+def block_comment_end(text, start):
+    """Where the block comment opening at `start` ends, nesting counted; None if it never does."""
+    depth = 0
+    for mark in re.compile(r"/-|-/").finditer(text, start):
+        depth += 1 if mark[0] == "/-" else -1
+        if not depth:
+            return mark.end()
+    return None
+
+
+def uncommented(text):
+    """Lean source without its comments and docstrings."""
+    out, at = "", 0
+    while token := TOKEN.search(text, at):
+        if token[0] == "--":
+            end = text.find("\n", token.end())
+            end = len(text) if end < 0 else end
+        else:
+            end = block_comment_end(text, token.start()) if token[0] == "/-" else None
+        if end is None:  # a string, or a "/-" that opens no comment
+            out, at = out + text[at:token.end()], token.end()
+            continue
+        out, at = out + text[at:token.start()], end
+        if not out or out[-1].isspace():  # what follows a comment at column 0 is still at column 0
+            at = re.compile(r"[ \t]*").match(text, at).end()
+    return out + text[at:]
+
+
 def blocks(text):
     """(theorem name -> declaration text, every other line) of one Lean file."""
     theorems, other, current = {}, [], None
-    for line in (text or "").splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("--"):
+    for line in uncommented(text or "").splitlines():
+        if not line.strip():
             continue
         if line[:1].strip():  # column 0: a new top-level command
             found = THEOREM.match(line)

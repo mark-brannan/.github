@@ -55,9 +55,10 @@ on:
         default: 5
 
 # One run per pull request and package: a newer push cancels the older run, so
-# an old head's report can never replace a newer one's.
+# an old head's report can never replace a newer one's. Any other event has no
+# pull request number, so each run gets a group of its own and cancels nothing.
 concurrency:
-  group: refuto-${{ github.event.pull_request.number }}-${{ inputs.package }}
+  group: refuto-${{ github.event.pull_request.number || github.run_id }}-${{ inputs.package }}
   cancel-in-progress: true
 
 env:
