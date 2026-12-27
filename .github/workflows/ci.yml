@@ -145,7 +145,7 @@ jobs:
         with:
           persist-credentials: false
       - run: npm ci --prefix .github/scripts/golden-diff --no-audit --no-fund
-      - run: node --test .github/scripts/golden-diff.test.mjs
+      - run: node --test .github/scripts/golden-diff.test.mjs .github/scripts/goldens-history.test.mjs
 
   # The show-dont-tell script's suite (glob matcher, body scanner); no
   # network, node built-ins only; seconds.

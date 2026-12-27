@@ -17,7 +17,7 @@ const ENGINE_DIR = resolve(process.env.ENGINE_DIR || '.golden-diff-engine/.githu
 const OUT_DIR = resolve(process.env.OUT_DIR || 'out/goldens-history');
 const LARGE_SSIM = Number(process.env.LARGE_SSIM || 0.8); // the engine's defaults
 const MEDIUM_SSIM = Number(process.env.MEDIUM_SSIM || 0.95);
-const EMPTY_TREE = '4b825dc642cb6eb9a748508b50d4fb4b4b5a4a8b'; // parent of a root commit
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'; // parent of a root commit
 
 const N = Number(process.argv[2] || 20);
 if (!Number.isInteger(N) || N < 1) {
