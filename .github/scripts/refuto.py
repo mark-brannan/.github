@@ -44,9 +44,9 @@ def blocks(text):
             continue
         if line[:1].strip():  # column 0: a new top-level command
             found = THEOREM.match(line)
-            current = found.group(1) if found else None
+            current = found.group(1).rstrip(".") if found else None
             if current:
-                theorems[current] = ""
+                theorems.setdefault(current, "")
         if current:
             theorems[current] += line.rstrip() + "\n"
         else:
@@ -59,7 +59,7 @@ def named(short, names):
 
 
 def targets(base, package):
-    package = package.strip("/") or "."
+    package = Path(package.strip("/") or ".").as_posix()
     prefix = "" if package == "." else package + "/"
     comparator = Path(package) / "comparator.json"
     if not comparator.exists():
