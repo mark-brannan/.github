@@ -52,6 +52,8 @@ on:
 env:
   REFUTO_VERSION: 0.1.0
   UV_VERSION: 0.13.6
+  ELAN_VERSION: v4.5.0
+  ELAN_SHA256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
 
 jobs:
   refuto:
@@ -131,8 +133,13 @@ jobs:
             # Ubuntu 24.04 keeps unprivileged user namespaces from bubblewrap unless this is off.
             sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
             python3 -m pip install -q "uv==$UV_VERSION"
-            curl -sSf --retry 5 --connect-timeout 10 --max-time 60 https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-              | sh -s -- -y -q --default-toolchain none --no-modify-path
+            elan="$RUNNER_TEMP/elan"
+            mkdir -p "$elan"
+            curl -fsSL --retry 5 --connect-timeout 10 --max-time 60 -o "$elan/elan.tar.gz" \
+              "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz"
+            echo "$ELAN_SHA256  $elan/elan.tar.gz" | sha256sum -c -
+            tar -xzf "$elan/elan.tar.gz" -C "$elan" elan-init
+            "$elan/elan-init" -y --default-toolchain none --no-modify-path
           }
           export -f setup
           stage setup bash -c setup || finish
@@ -181,15 +188,15 @@ jobs:
             --minutes "$MINUTES" > "$body" \
             || printf '%s\nRefuto: the report could not be written; see the [run](%s).\n' "$mark" "$RUN_URL" > "$body"
           tee -a "$GITHUB_STEP_SUMMARY" < "$body"
+          # Ours only: a comment anyone else opens with the marker is left alone.
           id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
-            --jq "[.[] | select(.body | startswith(\"$mark\")) | .id] | first // empty" 2>/dev/null | head -n1 || true)
-          if [ -n "$id" ]; then
-            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@"$body" > /dev/null \
-              || echo "::notice::refuto: could not update comment $id; the report is in the job summary."
-          else
-            gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@"$body" > /dev/null \
-              || echo "::notice::refuto: could not comment (needs pull-requests: write); the report is in the job summary."
+            --jq "[.[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$mark\"))) | .id] | first // empty" \
+            2>/dev/null | head -n1 || true)
+          if [ -n "$id" ] && gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@"$body" > /dev/null; then
+            exit 0
           fi
+          gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@"$body" > /dev/null \
+            || echo "::notice::refuto: could not comment (needs pull-requests: write); the report is in the job summary."
       - name: Upload Refuto's run record
         if: always()
         uses: actions/upload-artifact@v7.0.2
