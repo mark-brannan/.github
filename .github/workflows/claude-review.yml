@@ -2733,7 +2733,11 @@ jobs:
           set -uo pipefail
           skip() { echo "skip=true" >> "$GITHUB_OUTPUT"; echo "::notice::Claude fixer: skipped ($1)"; echo "### Claude fixer: skipped ($1)" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
           case "$PR" in ''|*[!0-9]*) echo "::error::pr-number must be a pull request number"; exit 1 ;; esac
-          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR") || { echo "::error::could not read pull request $PR"; exit 1; }
+          # A pull_request event already carries the head and the branch, so
+          # there one failed read does not cost the push its fixes.
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR") || {
+            [ "$CALLED" = true ] || { echo "::warning::could not read pull request $PR; going on from the event"; exit 0; }
+            echo "::error::could not read pull request $PR"; exit 1; }
           [ "$(jq -r .state <<<"$pr")" = open ] || skip "the pull request is not open"
           [ "$CALLED" = true ] || exit 0
           [ "$(jq -r .draft <<<"$pr")" = false ] || skip "draft"

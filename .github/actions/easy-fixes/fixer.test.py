@@ -1943,10 +1943,13 @@ class TargetStep(unittest.TestCase):
         self.assertEqual(self.target("open")[:2], ("", ""))
         self.assertIn("head-sha=", self.target("open", "true")[0])
 
-    def test_a_failed_read_fails_the_step(self):
-        out, _, log = self.target("", code=1)
+    def test_a_failed_read_fails_the_step_only_without_an_event_to_go_on(self):
+        out, _, log = self.target("", "true", code=1)
         self.assertEqual(out, "")
         self.assertIn("::error::could not read pull request 1", log)
+        out, env, log = self.target("")
+        self.assertEqual((out, env), ("", ""))
+        self.assertIn("::warning::could not read pull request 1", log)
 
 
 class Report(unittest.TestCase):
