@@ -82,6 +82,17 @@ class Targets(unittest.TestCase):
         self.assertEqual(got["targets"], ["Demo.other"])
         self.assertIn("Demo.lean", got["why"])
 
+    def test_path_with_a_space_and_a_non_ascii_name(self):
+        for path in ("Demo/Main Theorems.lean", "Démo.lean"):
+            with self.subTest(path=path):
+                self.write(path, LEAN)
+                base = self.base()
+                self.write(path, LEAN.replace("  rfl", "  norm_num"))
+                got = self.targets(base)
+                self.assertEqual(got["targets"], ["Demo.other"])
+                self.assertIn(path, got["why"])
+                self.write(path, LEAN)
+
     def test_changed_statement(self):
         base = self.base()
         self.write("Demo.lean", LEAN.replace("double n = 2 * n", "double n = n * 2"))
