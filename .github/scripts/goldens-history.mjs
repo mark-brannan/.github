@@ -10,7 +10,9 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const GOLDEN_DIR = process.env.GOLDEN_DIR || 'goldens/'; // repo-relative, trailing slash
+const GOLDEN_DIR = (process.env.GOLDEN_DIR || 'goldens/') // repo-relative, one trailing slash
+  .replace(/^\.\//, '')
+  .replace(/\/*$/, '/');
 const ENGINE_DIR = resolve(process.env.ENGINE_DIR || '.golden-diff-engine/.github/scripts'); // holds golden-diff.mjs
 const OUT_DIR = resolve(process.env.OUT_DIR || 'out/goldens-history');
 const LARGE_SSIM = Number(process.env.LARGE_SSIM || 0.8); // the engine's defaults
