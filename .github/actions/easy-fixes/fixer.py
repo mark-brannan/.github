@@ -35,6 +35,10 @@ where the tests reach it.
   report  the commit's sha (or why there is none) -> one reply per thread,
           which threads to resolve (the fixed and the rejected ones) and the
           roll-up for the job summary
+  nits    when the job broke before the plan: this head's open nits as a gate
+          result, for report to defer
+  github-error  GitHub's own words out of a failed `gh api`'s output, one line
+          a reply can carry
   head-line  after the fixer's own push: the pull request's body with its
           one `Head: <sha>` line naming that push
   parses  in CI: exits 1 naming each given file that does not parse, or whose
@@ -54,6 +58,10 @@ says so and carries RETRY_MARK, which leaves the thread to the next fixer run
 on any later head, MAX_RACES times before it is `left`. `left` and `not-taken`: a reply says why, and the
 thread stays open. `owner`: no reply, and the thread stays open; its
 [decide] tag already says whose it is.
+
+A review's `[nit]` (see is_nit) never ends `left`, `not-taken` or `raced`: report
+makes each of those `deferred`, a reply opening `Deferred:` with the reason, and
+the thread is resolved. What was deferred is collected later from those threads.
 
 A trusted source is a person the repository names (author association
 OWNER, MEMBER or COLLABORATOR) who can write to it (the API's permission,
@@ -138,6 +146,8 @@ WRITE_ROLES = {"admin", "maintain", "write"}
 # `Judgment (<which>):` opening claude-review.yml's brief asks for, each only
 # where a finding opens, so one quoting them is still fixed.
 DECIDE = re.compile(r"^(?:🤖|\s|\*)*(?:\[\w+\][\s*]*)*(?:\[(?:decide|judgment)\]|judgment\s*\()", re.I)
+# The tags a finding opens with, past its 🤖 and any bold.
+TAGS = re.compile(r"^(?:🤖|\s|\*)*((?:\[\w+\][\s*]*)+)")
 BLOCKER = re.compile(r"^\s*(?:🤖\s*)?\[blocker\]")
 # The governing-document class: claude-review.yml's design_path and the
 # claude repo's mixed-loops design set, as fnmatch globs (`*` crosses `/`).
@@ -340,6 +350,15 @@ def lane(body, path):
     return "mechanical"
 
 
+def is_nit(body, path, who):
+    """Whether a finding is a review's nit, which the fixer ends itself, fixed
+    or deferred. A second tag that asks for more ([should], [blocker]) or for
+    the owner wins over [nit]. A person's own comment is never one; an agent's
+    posted from a person's account opens with 🤖."""
+    m = TAGS.match(body)
+    tags = set(re.findall(r"\w+", m.group(1).lower())) if m else set()
+    return ("nit" in tags and not tags & {"should", "blocker", "decide", "judgment"}
+            and lane(body, path) != "owner" and (who == "bot" or body.lstrip().startswith("🤖")))
 
 
 def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers=frozenset(), shas=()):
@@ -404,10 +423,21 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers
             "body": body,
             "source": who,
             "lane": lane(body, n.get("path")),
+            **({"nit": True} if is_nit(body, n.get("path"), who) else {}),
             **({"races": len(raced)} if raced else {}),
             **({"stale": True} if stale else {}),
         })
     return out
+
+
+def broken_nits(nodes, head, trusted_bots=TRUSTED_BOTS, writers=frozenset()):
+    """This head's open nits as a gate result, for a job that broke before its
+    plan. One on another head is left out: with no commit list, it may be on a
+    later one, whose own run takes it."""
+    return {"threads": [dict(t, status="left", why="the fixer's job failed before it got to this")
+                        for t in review_threads(nodes, head, None, trusted_bots, writers)
+                        if t.get("nit") and not t.get("stale")],
+            "additions": [], "reverted": []}
 
 
 def when(stamp):
@@ -906,6 +936,18 @@ def plain(text):
     return text[:NOTE_MAX]
 
 
+# A token never belongs in a comment; Actions masks its log, not what is posted.
+SECRET = re.compile(r"\b(?:gh[a-z]_|github_pat_)[\w.-]+|(?i:\b(?:bearer|basic|token)\s+)[\w.+/=-]{16,}")
+
+
+def github_error(out, limit=150):
+    """GitHub's message from a failed `gh api`'s output. gh prints the response,
+    then `gh: <message>`, with no line break between; without that, the output
+    itself is the message."""
+    text = (out or "").rsplit("gh: ", 1)[-1]
+    return plain(SECRET.sub("[redacted]", text))[:limit].rstrip(" .") or "no message"
+
+
 def by_thread(agent):
     return {a.get("thread_id"): a for a in agent if isinstance(a, dict)}
 
@@ -1182,9 +1224,10 @@ def lane_answers(lane_dir):
 def report(threads, sha, failure, sign, note="", body_failure="", signs=None, raced=False):
     """One reply per thread and the roll-up. A fix without a commit is `left`,
     or `raced` when only the moving branch stopped it (`raced`), until it has
-    lost MAX_RACES times before; so is a body edit that was not saved. A fixed or rejected thread is marked
-    to be resolved; every other one stays open for the author. An owner
-    thread gets no reply.
+    lost MAX_RACES times before; so is a body edit that was not saved. A nit
+    that would end `left`, `not-taken` or `raced` is `deferred` instead. A
+    fixed, rejected or deferred thread is marked to be resolved; every other
+    one stays open for the author. An owner thread gets no reply.
     `signs` maps a lane to the signature of the model that worked it; a
     thread no agent worked is signed `sign`."""
     signs = signs or {}
@@ -1202,6 +1245,8 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None, ra
             t.update(status="left", why=f"fixed in the runner but not committed: {failure or 'no commit'}")
         if t["status"] == "raced" and t.get("races", 0) >= MAX_RACES:
             t.update(status="left", why=f"fixed in the runner but not committed, {t['races'] + 1} runs in a row: {t['why']}")
+        if t.get("nit") and t["status"] not in ("fixed", "rejected"):
+            t.update(status="deferred", why=t.get("why") or failure or "not attempted")
         mark = ""
         if t["status"] == "fixed" and t.get("how") == "body":
             text = "🤖 Fixed in the pull request's body (the body-old text replaced by the body-new text)."
@@ -1212,6 +1257,8 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None, ra
         elif t["status"] == "rejected":
             text = (f"🤖 Rejected by the fixer: {t['why'].rstrip('.')}. No change made; the fixer resolves the "
                     "thread, so reopen it if the finding stands.")
+        elif t["status"] == "deferred":
+            text = f"🤖 Deferred: {t['why'].rstrip('.')}."
         elif t["status"] == "raced":
             text = (f"🤖 Not landed yet: {t['why']}. "
                     "The fixer's next run behind a review or a comment here takes it again; until then it stays open.")
@@ -1236,10 +1283,10 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None, ra
                             "body": f"{text}\n\n{signed}\n\n{end}", "resolve": False})
             continue
         replies.append({"comment_id": t["comment_id"], "body": f"{text}\n\n{signed}{mark}",
-                        "thread_id": t["thread_id"], "resolve": t["status"] in ("fixed", "rejected")})
-    counts = {k: sum(t["status"] == k for t in threads) for k in ("fixed", "rejected", "not-taken", "raced", "left", "owner")}
+                        "thread_id": t["thread_id"], "resolve": t["status"] in ("fixed", "rejected", "deferred")})
+    counts = {k: sum(t["status"] == k for t in threads) for k in ("fixed", "rejected", "deferred", "not-taken", "raced", "left", "owner")}
     md = ["### Claude fixer", "",
-          f"fixed {counts['fixed']}, rejected {counts['rejected']}, not taken {counts['not-taken']}, "
+          f"fixed {counts['fixed']}, rejected {counts['rejected']}, deferred {counts['deferred']}, not taken {counts['not-taken']}, "
           f"raced {counts['raced']}, left {counts['left']}, "
           f"for the owner {counts['owner']}"
           + (f"; commit {sha}" if sha else "") + (f"; {note}" if note else ""), ""]
@@ -1571,6 +1618,13 @@ def main(argv=None):
     r.add_argument("--sign", required=True)
     r.add_argument("--signs", default="{}", help="JSON object: lane -> the signature of the model that worked it")
     r.add_argument("--out", required=True)
+    b = sub.add_parser("nits", help="this head's open nits as a gate result, for a job that broke before its plan")
+    b.add_argument("--threads", required=True)
+    b.add_argument("--head", required=True)
+    b.add_argument("--trusted-bots", default="")
+    b.add_argument("--writers", help="as plan's; no such file means none")
+    b.add_argument("--out", required=True)
+    sub.add_parser("github-error", help="GitHub's message from a failed gh api's output, stdin to stdout")
     c = sub.add_parser("conflicts")
     c.add_argument("--root", default=".")
     c.add_argument("--max-files", type=int, default=MAX_CONFLICTS)
@@ -1614,6 +1668,9 @@ def main(argv=None):
         for f, why in bad:
             print(f"::error file={f}::{why}")
         return 1 if bad else 0
+    if a.cmd == "github-error":
+        print(github_error(sys.stdin.read()))
+        return 0
     if a.cmd == "trusted":
         writers = {a.login} if a.permission in WRITE_ROLES else set()
         who = source({"author": {"login": a.login, "__typename": a.kind}, "authorAssociation": a.association},
@@ -1671,6 +1728,12 @@ def main(argv=None):
         new_body = apply_body(res, pr_body)
         if new_body is not None and a.body_out:
             Path(a.body_out).write_text(new_body)
+    elif a.cmd == "nits":
+        try:
+            writers = set(Path(a.writers).read_text().split()) if a.writers else set()
+        except OSError:
+            writers = set()
+        res = broken_nits(json.loads(Path(a.threads).read_text()), a.head, trusted_bots(a.trusted_bots), writers)
     elif a.cmd == "answers":
         res = lane_answers(a.dir)
     elif a.cmd == "second":
