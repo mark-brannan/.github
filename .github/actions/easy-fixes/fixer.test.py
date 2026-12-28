@@ -8,7 +8,8 @@
 # lines, and one that reads as a rewrite of other lines is placed by an agent; any path, hooks and workflows included, is fixed like another; an
 # edit no taken thread
 # names never reaches the commit; every thread gets one reply; only a
-# fixed thread, or one the fixer is sure is moot or invalid, is resolved; and
+# fixed thread, one the fixer is sure is moot or invalid, or a review's nit is
+# resolved, the nit fixed or deferred whatever broke; and
 # a fix that lost to a moving branch or to another thread on its file is tried
 # again, never written over what the branch holds.
 import base64
@@ -41,11 +42,12 @@ def person(i, path, line, body, assoc="OWNER", **kw):
 
 
 def body_fix(old, new):
-    return f"🤖 [nit] [easy] the body is stale\n```body-old\n{old}\n```\n```body-new\n{new}\n```\n🤖 claude-sonnet-5-5 · medium · 1a2b3c4d"
+    return f"🤖 [should] [easy] the body is stale\n```body-old\n{old}\n```\n```body-new\n{new}\n```\n🤖 claude-sonnet-5-5 · medium · 1a2b3c4d"
 
 
+# [should], whose thread stays open when it is not fixed; Nits has the nits.
 def fence(text):
-    return f"🤖 [nit] [easy] fix it\n```suggestion\n{text}```\n🤖 claude-sonnet-5-5 · medium · 1a2b3c4d"
+    return f"🤖 [should] [easy] fix it\n```suggestion\n{text}```\n🤖 claude-sonnet-5-5 · medium · 1a2b3c4d"
 
 
 class Repo:
@@ -1259,7 +1261,7 @@ class Body(unittest.TestCase):
         res = r.gate([])
         self.assertEqual(res["additions"], [])
         rep = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--failure", "nothing to commit", "--sign", SIGN)
-        self.assertEqual(rep["counts"], {"fixed": 2, "rejected": 0, "not-taken": 0, "raced": 0, "left": 0, "owner": 0})
+        self.assertEqual(rep["counts"], {"fixed": 2, "rejected": 0, "deferred": 0, "not-taken": 0, "raced": 0, "left": 0, "owner": 0})
         self.assertIn("pull request's body", rep["replies"][0]["body"])
 
     def test_text_absent_repeated_or_unreadable_is_left_and_the_body_stays(self):
@@ -1354,7 +1356,7 @@ class Body(unittest.TestCase):
         r.plan([node(1, "a.txt", 1, body_fix("Head: 1111111", "Head: 2222222"))], pr_body=self.BODY)
         r.gate([])
         rep = r.run("report", "--gate", r.tmp("gate.json"), "--body-failure", "GitHub refused the edit", "--sign", SIGN)
-        self.assertEqual(rep["counts"], {"fixed": 0, "rejected": 0, "not-taken": 0, "raced": 0, "left": 1, "owner": 0})
+        self.assertEqual(rep["counts"], {"fixed": 0, "rejected": 0, "deferred": 0, "not-taken": 0, "raced": 0, "left": 1, "owner": 0})
         self.assertIn("GitHub refused the edit", rep["replies"][0]["body"])
         self.assertFalse(rep["replies"][0]["resolve"])
 
@@ -1748,7 +1750,14 @@ if "graphql" in sys.argv:
     got = json.load(open(sys.argv[sys.argv.index("--input") + 1]))["variables"]["input"]
     open(d + "/tries", "a").write(got["expectedHeadOid"] + "\\n")
     if os.environ.get("NO_BRANCH"):
+        # As gh prints it: the response, then its message on the same line.
+        print(json.dumps({"data": None, "errors": [{"type": "NOT_FOUND", "message": "Branch not found"}]}), end="")
+        sys.stdout.flush()
         sys.exit("gh: Branch not found")
+    if got["expectedHeadOid"] != heads[-1] and os.environ.get("MID_MUTATION"):
+        print(json.dumps({"data": None, "errors": [{"type": "FORBIDDEN", "message": "is at x but expected y"}]}), end="")
+        sys.stdout.flush()
+        sys.exit("gh: is at " + heads[-1] + " but expected " + got["expectedHeadOid"])
     if got["expectedHeadOid"] != heads[-1] or os.environ.get("ALWAYS_MOVES"):
         sys.exit("gh: Expected branch to point to \\"x\\" but it did not.")
     json.dump(got, open(d + "/committed.json", "w"))
@@ -1908,7 +1917,12 @@ class CommitStep(unittest.TestCase):
         self.assertEqual(out, {"failure": "the pull request is not open"})
         for state in ("open", "unread"):
             out, *_ = self.step([], code=1, NO_BRANCH="1", STATE=state)
-            self.assertEqual(out, {"failure": "createCommitOnBranch failed"})
+            self.assertEqual(out, {"failure": "createCommitOnBranch failed (GitHub: Branch not found)"})
+
+    def test_a_push_during_the_mutation_is_a_race_not_a_missing_permission(self):
+        out, commit, tries, _, shas = self.step([{"b.txt": "2\n"}], MID_MUTATION="1")
+        self.assertEqual((out, tries), ({"sha": "c" * 40}, shas))
+        self.assertIsNotNone(commit)
 
 
 class TargetStep(unittest.TestCase):
@@ -1959,7 +1973,7 @@ class Report(unittest.TestCase):
         r.gate([])
         res = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--failure",
                     "the App token cannot write contents", "--sign", SIGN)
-        self.assertEqual(res["counts"], {"fixed": 0, "rejected": 0, "not-taken": 1, "raced": 0, "left": 1, "owner": 0})
+        self.assertEqual(res["counts"], {"fixed": 0, "rejected": 0, "deferred": 0, "not-taken": 1, "raced": 0, "left": 1, "owner": 0})
         self.assertEqual([x["comment_id"] for x in res["replies"]], [101, 102])
         self.assertTrue(all(x["body"].endswith(SIGN) for x in res["replies"]))
         res = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "abc1234", "--sign", SIGN)
@@ -1967,6 +1981,172 @@ class Report(unittest.TestCase):
         self.assertIn("abc1234", res["replies"][0]["body"])
         # Only a fixed thread is resolved; a declined one stays open.
         self.assertEqual([(x["thread_id"], x["resolve"]) for x in res["replies"]], [("T1", True), ("T2", False)])
+
+
+class Nits(unittest.TestCase):
+    """A review's nit ends resolved, fixed or deferred; nothing else changes."""
+
+    def report(self, threads, *args):
+        d = Path(tempfile.mkdtemp())
+        (d / "gate.json").write_text(json.dumps({"threads": threads}))
+        subprocess.run(["python3", str(SCRIPT), "report", "--gate", str(d / "gate.json"), "--sign", SIGN,
+                        "--out", str(d / "out.json"), *args], check=True)
+        return json.loads((d / "out.json").read_text())
+
+    def taken(self, body, **kw):
+        t, = Repo({"a.py": "1\n"}).plan([node(1, "a.py", 1, body, **kw)])
+        return t
+
+    def test_which_findings_are_nits(self):
+        for body in ("🤖 [nit] [easy] x", "🤖 [nit] x", "**[nit]** x", "🤖 [easy] [nit] x", "🤖 [nit] @draft x"):
+            self.assertTrue(self.taken(body).get("nit"), body)
+        for body in ("🤖 [should] [easy] x", "🤖 [should] not a [nit]", "🤖 [blocker] x", "🤖 [nit] [should] x",
+                     "🤖 [nit] [decide] x", "🤖 [nit] [easy] [decide] x", "🤖 [nit] [judgment] x",
+                     "🤖 [nit] Judgment (scope): x", "x"):
+            self.assertNotIn("nit", self.taken(body), body)
+        # A person's own words are theirs; an agent's under that account are signed.
+        who = {"login": "mark-brannan", "kind": "User", "assoc": "OWNER"}
+        self.assertNotIn("nit", self.taken("[nit] x", **who))
+        self.assertTrue(self.taken("🤖 [nit] x", **who).get("nit"))
+
+    def test_every_unfixed_ending_is_deferred_on_a_nit_and_open_on_the_rest(self):
+        base = {"thread_id": "T", "comment_id": 1, "url": "u", "path": "a.py", "lane": "easy"}
+        for ending, args in (({"status": "left", "why": "it needs an edit to another file."}, ()),
+                             ({"status": "not-taken", "why": "more than one suggestion fence"}, ()),
+                             ({"status": "raced", "why": "the branch changed the same lines"}, ()),
+                             ({"status": "fixed"}, ("--failure", "createCommitOnBranch failed")),
+                             ({"status": "fixed"}, ("--failure", "the branch moved", "--raced")),
+                             ({"status": "body"}, ("--body-failure", "GitHub refused the edit")),
+                             ({"status": "agent"}, ("--failure", "the commit step did not finish"))):
+            for nit in (True, False):
+                rep = self.report([{**base, **ending, **({"nit": True} if nit else {})}], *args)
+                reply, = rep["replies"]
+                self.assertEqual(reply["resolve"], nit, (ending, args))
+                self.assertEqual(rep["counts"]["deferred"], int(nit))
+                if nit:
+                    self.assertRegex(reply["body"], r"\A🤖 Deferred: [^\n]*\w")
+                    self.assertNotIn("claude-fixer-retry", reply["body"])
+                    self.assertTrue(reply["body"].endswith(SIGN))
+                else:
+                    self.assertNotIn("Deferred:", reply["body"])
+
+    def test_a_nit_the_agent_leaves_on_a_governing_document_is_deferred_with_its_reason(self):
+        r = Repo({"CLAUDE.md": "1\n", "rules/x.md": "1\n"})
+        r.plan([node(1, "rules/x.md", 1, "🤖 [nit] tighter wording"), node(2, "rules/x.md", 1, "🤖 [should] y")])
+        r.gate([{"thread_id": t, "done": False, "why": "it would change what the rule requires"} for t in ("T1", "T2")])
+        rep = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--failure", "nothing to commit", "--sign", SIGN)
+        self.assertEqual([x["resolve"] for x in rep["replies"]], [True, False])
+        self.assertTrue(rep["replies"][0]["body"].startswith("🤖 Deferred: it would change what the rule requires.\n"))
+        self.assertEqual(r.read("rules/x.md"), "1\n")
+
+    def test_spent_rounds_defer_a_nit(self):
+        r = Repo({"a.py": "1\n"})
+        spent = [f"fix\n\nClaude-Fixer-Run: {i}\nClaude-Fixer-Lanes: mechanical" for i in range(3)]
+        r.plan([node(1, "a.py", 1, "🤖 [nit] x"), node(2, "a.py", 1, "🤖 [should] y")], commits=spent)
+        r.gate([])
+        rep = r.run("report", "--gate", r.tmp("gate.json"), "--sha", "", "--sign", SIGN)
+        self.assertEqual([x["resolve"] for x in rep["replies"]], [True, False])
+        self.assertIn("round cap", rep["replies"][0]["body"])
+
+
+class GithubError(unittest.TestCase):
+    def say(self, text):
+        return subprocess.run(["python3", str(SCRIPT), "github-error"], input=text, check=True,
+                              capture_output=True, text=True).stdout.removesuffix("\n")
+
+    def test_githubs_own_words_on_one_line_with_no_token_or_mention(self):
+        self.assertEqual(self.say('{"data":null,"errors":[{"message":"Branch not found"}]}gh: Branch not found\n'),
+                         "Branch not found")
+        self.assertEqual(self.say("dial tcp: i/o timeout\n"), "dial tcp: i/o timeout")
+        self.assertEqual(self.say(""), "no message")
+        got = self.say("gh: bad ghs_" + "A1" * 18 + " for @someone\nAuthorization: basic " + "eA" * 20 + "\n" + "z" * 400)
+        self.assertNotIn("A1A1", got)
+        self.assertNotIn("eAeA", got)
+        self.assertNotIn("@s", got)
+        self.assertNotIn("\n", got)
+        self.assertLessEqual(len(got), 150)
+
+
+REPLY_STUB = """#!/usr/bin/env python3
+import json, os, sys
+d, args = os.environ["STUB"], " ".join(sys.argv[1:])
+if "resolveReviewThread" in args:
+    n = len(open(d + "/resolves").readlines()) if os.path.exists(d + "/resolves") else 0
+    thread = next(a[3:] for a in sys.argv if a.startswith("id="))
+    open(d + "/resolves", "a").write(thread + " " + os.environ["GH_TOKEN"] + "\\n")
+    sys.exit("gh: HTTP 502" if n < int(os.environ.get("RESOLVE_FAILS", 0)) else 0)
+elif "reviewThreads" in args:
+    print(open(d + "/nodes.json").read())
+elif "/replies" in args:
+    open(d + "/replies", "a").write(json.dumps([args.split("/comments/")[1].split("/")[0], sys.stdin.read()]) + "\\n")
+else:
+    sys.exit("gh: unexpected " + args)
+"""
+
+
+class ReplyStep(unittest.TestCase):
+    """The workflow's own reply script, with and without a plan."""
+
+    def step(self, nodes=(), plan=None, code=0, **env):
+        import yaml
+        job = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())["jobs"]["fixer"]
+        script = next(s["run"] for s in job["steps"] if s.get("id") == "reply")
+        d = Path(tempfile.mkdtemp())
+        fix = d / "fix"
+        if plan is not None:
+            fix.mkdir()
+            (fix / "plan.json").write_text(json.dumps(plan))
+        (d / "nodes.json").write_text(json.dumps(nodes))
+        (d / "gh").write_text(REPLY_STUB)
+        (d / "sleep").write_text("#!/bin/sh\n")
+        for f in ("gh", "sleep"):
+            (d / f).chmod(0o755)
+        got = subprocess.run(["bash", "-e", "-c", script], cwd=d, capture_output=True, text=True, env={
+            **os.environ, "PATH": f"{d}:{os.environ['PATH']}", "STUB": str(d), "FIXER_DIR": str(fix),
+            "GITHUB_STEP_SUMMARY": str(d / "summary"), "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "7", "PR": "1",
+            "SCRIPT": str(SCRIPT), "SCRIPT_SHA": "", "PLANNED": "true" if plan is not None else "false",
+            "FIXER_BOTS": "", "HEAD_SHA": HEAD, "THREADS_QUERY": job["env"]["THREADS_QUERY"], "GH_TOKEN": "job",
+            "APP_TOKEN": "app", "SHA": "", "FAILURE": "the commit step did not finish", "RACED": "", "NOTE": "",
+            "BODY_FAILURE": "", "FIXER_MODEL": "e", "FIXER_MODEL_MECHANICAL": "m", "FIXER_MODEL_CAREFUL": "c",
+            "LANE_OUTCOMES": "easy=skipped", **env})
+        self.assertEqual(got.returncode, code, got.stdout + got.stderr)
+        read = lambda n: (d / n).read_text().splitlines() if (d / n).exists() else []
+        return [json.loads(x) for x in read("replies")], read("resolves"), got.stdout
+
+    def test_a_job_that_broke_before_its_plan_defers_this_heads_nits_and_nothing_else(self):
+        answered = node(5, "a.py", 1, "🤖 [nit] x", total=2)
+        answered["comments"]["nodes"].append({"databaseId": 9, "url": "u", "body": "🤖 Deferred: y.",
+                                              "authorAssociation": "NONE", "author": {"login": "github-actions", "__typename": "Bot"}})
+        replies, resolves, _ = self.step([
+            node(1, "a.py", 1, "🤖 [nit] [easy] x"), node(2, "a.py", 1, "🤖 [should] y"),
+            node(3, "a.py", 1, "🤖 [nit] x", commit="b" * 40), node(4, "a.py", 1, "[nit] x", login="stranger", kind="User"),
+            answered, node(6, "a.py", 1, "🤖 [nit] x", resolved=True)])
+        self.assertEqual([i for i, _ in replies], ["101"])
+        self.assertTrue(replies[0][1].startswith("🤖 Deferred: the fixer's job failed before it got to this.\n"))
+        self.assertEqual(resolves, ["T1 app"])
+
+    def test_a_plan_whose_later_steps_died_defers_its_nits(self):
+        t = {"thread_id": "T1", "comment_id": 101, "path": "a.py", "lane": "easy", "status": "agent", "nit": True}
+        replies, resolves, _ = self.step(plan=[t, {**t, "thread_id": "T2", "comment_id": 102, "nit": False}])
+        self.assertEqual([b.split(":")[0] for _, b in replies], ["🤖 Deferred", "🤖 Left for the author"])
+        self.assertEqual(resolves, ["T1 app"])
+
+    def test_a_resolve_is_tried_again_and_falls_back_to_the_jobs_token(self):
+        nit = [node(1, "a.py", 1, "🤖 [nit] x")]
+        self.assertEqual(self.step(nit, RESOLVE_FAILS="2")[1], ["T1 app"] * 3)
+        _, resolves, log = self.step(nit, RESOLVE_FAILS="9", APP_TOKEN="")
+        self.assertEqual(resolves, ["T1 job"] * 3)
+        self.assertIn("::warning::could not resolve", log)
+
+    def test_the_step_runs_when_the_plan_did_not(self):
+        # GitHub adds an implied success() to a condition with no status function.
+        import yaml
+        steps = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())["jobs"]["fixer"]["steps"]
+        for name in ("token", "reply"):
+            cond = next(s["if"] for s in steps if s.get("id") == name)
+            self.assertIn("!cancelled()", cond)
+            self.assertIn("steps.plan.outcome != 'success' && steps.tools.outcome == 'success'", cond)
+        self.assertIn("!cancelled()", next(s["if"] for s in steps if s.get("id") == "tools"))
 
 
 class Answers(unittest.TestCase):
@@ -2041,9 +2221,9 @@ class Reject(unittest.TestCase):
 
     def test_a_rejection_without_a_reason_or_with_an_edit_is_left_open(self):
         r = Repo({"a.txt": "1\n", "b.txt": "1\n2\n", "c.txt": "1\n"})
-        r.plan([node(1, "a.txt", 1, "🤖 [nit] [easy] x"),
-                node(2, "b.txt", 1, "🤖 [nit] [easy] x"), node(3, "b.txt", 2, "🤖 [nit] [easy] y"),
-                node(4, "c.txt", 1, "🤖 [nit] [easy] z")])
+        r.plan([node(1, "a.txt", 1, "🤖 [should] [easy] x"),
+                node(2, "b.txt", 1, "🤖 [should] [easy] x"), node(3, "b.txt", 2, "🤖 [should] [easy] y"),
+                node(4, "c.txt", 1, "🤖 [should] [easy] z")])
         # The agent edits b.txt, fixing T3 and rejecting T2 on the same file:
         # the rejection says the file needs no change for T2, so the edit is
         # not trusted and both stay open. c.txt holds only a rejection, and

@@ -2589,14 +2589,18 @@ jobs:
   # pushed from the runner. Each thread gets one reply, with the sha or why
   # not. A thread the fixer fixed is then resolved, as the agent App; so is one
   # it is sure is moot or invalid, after a reply saying rejected and why; one
-  # it left stays open for the author. A file an agent left half done (one
+  # it left stays open for the author, but for a review's [nit], which is
+  # resolved too, after a reply opening `Deferred:` with the reason. When the
+  # job breaks before its plan, the reply step still defers that head's nits.
+  # A file an agent left half done (one
   # thread finished, another not) is put back and its finished threads alone
   # go to one more agent pass, so they are not undone with the rest. A branch
   # that is behind
   # its base is brought up to date first, so the fix commit is the last push
   # and its checks are not cancelled by a merge landing after it. A branch
   # that moves before the commit lands gets the commit on its new head, twice
-  # at most; after that the reply leaves the thread to the next run.
+  # at most; after that the reply leaves the thread to the next run (a nit is
+  # deferred).
   #
   # Runs only behind a review this run posted, or on a comment. On its own
   # work it stops after `fixer-max-rounds` rounds: an App-token
@@ -2666,6 +2670,16 @@ jobs:
       FIXER_MODEL_CAREFUL: claude-opus-5-5
       # Merging two intents is not an easy fix: Haiku left markers behind.
       FIXER_MODEL_CONFLICT: claude-sonnet-5-5
+      # The plan reads the threads with this, and so does the reply step when
+      # the plan never ran.
+      THREADS_QUERY: |
+        query($owner: String!, $name: String!, $pr: Int!) {
+          repository(owner: $owner, name: $name) {
+            pullRequest(number: $pr) {
+              reviewThreads(last: 100) {
+                nodes { id isResolved path diffSide originalLine originalStartLine line startLine
+                  comments(first: 50) { totalCount
+                    nodes { databaseId url body authorAssociation author { login __typename } originalCommit { oid } } } } } } } }
       # Each lane's agent reads this after the line naming its two files.
       FIXER_BRIEF: |
         You fix review findings in this checkout. The task file is a list
@@ -2680,11 +2694,12 @@ jobs:
           the finding is moot (the file already does what it asks) or
           invalid (it is wrong about the file). Make no edit to that
           file, for this or any other finding: with an edit to its file
-          a rejection does not count, and the thread stays open. If another finding on the same file needs a fix, leave
+          a rejection does not count, and the thread is left. If another finding on the same file needs a fix, leave
           this one instead of rejecting it.
         - Leave it, when the fix is unclear, touches another file, needs
-          judgment, or you are not sure. A left thread stays open for a
-          person; leaving is always safe.
+          judgment, or you are not sure. A left [nit] is put off, with your
+          why as its record; any other left thread stays open for a person.
+          Leaving is always safe.
         Edit no other file; you cannot. A finding whose line is null has no
         line number to trust: find the place by its text, and leave the
         finding if you cannot tell which place it means. One marked
@@ -2714,7 +2729,7 @@ jobs:
         only where what the rule requires, how compliance is judged and
         what counts as done stay exactly as they are; a fix that would
         change any of those, or that reads as undoing what the document
-        says the owner decided, is left, with why, for the author.
+        says the owner decided, is left, with why.
     steps:
       # Every run skips a pull request that is not open, read live: a re-run
       # carries its old event, and a merge may have deleted the branch.
@@ -2818,7 +2833,8 @@ jobs:
           persist-credentials: false
           fetch-depth: ${{ steps.conflict.outputs.conflicting != 'true' && 1 || 0 }}
 
-      - if: steps.conflict.outputs.go == 'true'
+      # Even when the checkout failed: the reply step defers the nits with it.
+      - if: "!cancelled() && steps.conflict.outputs.go == 'true'"
         id: tools
         uses: mark-brannan/.github/.github/actions/easy-fixes@main
 
@@ -3012,14 +3028,7 @@ jobs:
             printf '%s  %s\n' "$MERGE_SCRIPT_SHA" "$SCRIPT" | sha256sum -c --quiet
           fi
           touch "$FIXER_DIR/merge-moved.txt"
-          gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F pr="$PR" -f query='
-            query($owner: String!, $name: String!, $pr: Int!) {
-              repository(owner: $owner, name: $name) {
-                pullRequest(number: $pr) {
-                  reviewThreads(last: 100) {
-                    nodes { id isResolved path diffSide originalLine originalStartLine line startLine
-                      comments(first: 50) { totalCount
-                        nodes { databaseId url body authorAssociation author { login __typename } originalCommit { oid } } } } } } } }' \
+          gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F pr="$PR" -f query="$THREADS_QUERY" \
             --jq '.data.repository.pullRequest.reviewThreads.nodes' > "$FIXER_DIR/threads.json"
           git log -1 --format=%B "$HEAD_SHA" > "$FIXER_DIR/head-message.txt"
           # An unreadable body leaves its file missing, and the plan leaves
@@ -3087,8 +3096,10 @@ jobs:
           # the script and saved last in this step, before the agent starts: no model
           # writes the body.
           if [ -f "$FIXER_DIR/pr-body.new.md" ]; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR" -F body=@"$FIXER_DIR/pr-body.new.md" >/dev/null \
-              || { echo "body-failure=GitHub refused the edit" >> "$GITHUB_OUTPUT"; echo "::warning::could not save the pull request's body"; }
+            if ! err=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR" -F body=@"$FIXER_DIR/pr-body.new.md" 2>&1 >/dev/null); then
+              echo "body-failure=GitHub refused the edit ($(python3 "$SCRIPT" github-error <<<"$err"))" >> "$GITHUB_OUTPUT"
+              echo "::warning::could not save the pull request's body: $err"
+            fi
           fi
 
       # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB needs bubblewrap, which the runner lacks.
@@ -3303,7 +3314,7 @@ jobs:
       # pull requests for the branch update and the thread resolves. A
       # permission the App lacks fails this step, and every step after it
       # that needs the token says so.
-      - if: "!cancelled() && ((steps.plan.outcome == 'success' && steps.plan.outputs.threads > 0) || steps.resolved.outputs.ok == 'true')"
+      - if: "!cancelled() && ((steps.plan.outcome == 'success' && steps.plan.outputs.threads > 0) || steps.resolved.outputs.ok == 'true' || (steps.plan.outcome != 'success' && steps.tools.outcome == 'success' && (needs.review.outputs.posted == 'true' || env.COMMENT == 'true')))"
         id: token
         uses: actions/create-github-app-token@v3
         with:
@@ -3367,6 +3378,7 @@ jobs:
                 why="the agent App's token cannot write contents here; grant mark-brannan-agent Contents: write" ;;
               *) why="the branch update failed" ;;
             esac
+            why="$why (GitHub: $(python3 "$SCRIPT" github-error <<<"$out"))"
             fail "$why" "$out"
           fi
           echo "head=$commit" >> "$GITHUB_OUTPUT"
@@ -3554,7 +3566,9 @@ jobs:
               exit 0
             fi
             case "$out" in
-              *"Expected branch to point to"*|*STALE_DATA*) ;;
+              # A push landing during the mutation comes back typed FORBIDDEN,
+              # as "is at <sha> but expected <sha>": a race, not a permission.
+              *"Expected branch to point to"*|*STALE_DATA*|*"is at "*" but expected "*) ;;
               *)
                 # Closed or merged while the job ran (a merge can delete the
                 # branch) is not a failure; a failed read is not "closed".
@@ -3570,7 +3584,7 @@ jobs:
                     failed="the agent App's token cannot write contents here; grant mark-brannan-agent Contents: write" ;;
                   *) failed="createCommitOnBranch failed" ;;
                 esac
-                echo "failure=$failed" >> "$GITHUB_OUTPUT"
+                echo "failure=$failed (GitHub: $(python3 "$SCRIPT" github-error <<<"$out"))" >> "$GITHUB_OUTPUT"
                 echo "::error::$failed: $out"
                 exit 1 ;;
             esac
@@ -3630,11 +3644,16 @@ jobs:
             echo "::warning::could not save the pull request's body; its Head line is unchanged"
           fi
 
-      - if: "!cancelled() && steps.plan.outcome == 'success'"
+      # Also when an earlier step broke and there is no plan: that head's nits
+      # are deferred all the same, and nothing else is answered.
+      - if: "!cancelled() && (steps.plan.outcome == 'success' || (steps.plan.outcome != 'success' && steps.tools.outcome == 'success' && (needs.review.outputs.posted == 'true' || env.COMMENT == 'true')))"
         name: Reply in each thread and roll up
+        id: reply
         env:
           SCRIPT: ${{ steps.tools.outputs.script }}
-          SCRIPT_SHA: ${{ steps.plan.outputs.script-sha }}
+          SCRIPT_SHA: ${{ steps.plan.outputs.script-sha || steps.merge.outputs.script-sha }}
+          PLANNED: ${{ steps.plan.outcome == 'success' }}
+          FIXER_BOTS: ${{ inputs.fixer-bots }}
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.commit.outputs.sha }}
           FAILURE: ${{ steps.commit.outputs.failure || 'the commit step did not finish' }}
@@ -3645,7 +3664,15 @@ jobs:
           LANE_OUTCOMES: easy=${{ steps.agent.outcome }} mechanical=${{ steps.agent-mechanical.outcome }} careful=${{ steps.agent-careful.outcome }} second=${{ steps.agent-second.outcome }}
         run: |
           set -euo pipefail
-          printf '%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" | sha256sum -c --quiet
+          # Unset only when no agent has run yet.
+          [ -z "$SCRIPT_SHA" ] || printf '%s  %s\n' "$SCRIPT_SHA" "$SCRIPT" | sha256sum -c --quiet
+          if [ "$PLANNED" != true ]; then
+            mkdir -p "$FIXER_DIR"
+            gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F pr="$PR" -f query="$THREADS_QUERY" \
+              --jq '.data.repository.pullRequest.reviewThreads.nodes' > "$FIXER_DIR/threads.json"
+            python3 "$SCRIPT" nits --threads "$FIXER_DIR/threads.json" --head "$HEAD_SHA" --trusted-bots "$FIXER_BOTS" \
+              --writers "$FIXER_DIR/writers.txt" --out "$FIXER_DIR/gate.json"
+          fi
           # Without a gate file (the commit step died early) every thread is
           # reported from the plan.
           [ -f "$FIXER_DIR/gate.json" ] || jq '{threads: ., additions: [], reverted: []}' "$FIXER_DIR/plan.json" > "$FIXER_DIR/gate.json"
@@ -3666,12 +3693,17 @@ jobs:
             fi
             jq -r .body <<<"$r" | gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments/$id/replies" -F body=@- >/dev/null \
               || { echo "::warning::could not reply on review comment $id"; continue; }
-            # A fixed or rejected thread needs no one's eye: resolved once its
-            # reply is up, with the App's token, so the resolve is the agent's.
-            if [ "$(jq -r .resolve <<<"$r")" = true ] && [ -n "${APP_TOKEN:-}" ]; then
-              GH_TOKEN=$APP_TOKEN gh api graphql -F id="$(jq -r .thread_id <<<"$r")" \
-                -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }' >/dev/null \
-                || echo "::warning::could not resolve the thread of review comment $id"
+            # A fixed, rejected or deferred thread needs no one's eye: resolved
+            # once its reply is up, with the App's token, so the resolve is the
+            # agent's; the job's own when none was minted. Tried three times:
+            # no later run takes a thread that has its reply.
+            if [ "$(jq -r .resolve <<<"$r")" = true ]; then
+              for try in 1 2 3; do
+                GH_TOKEN=${APP_TOKEN:-$GH_TOKEN} gh api graphql -F id="$(jq -r .thread_id <<<"$r")" \
+                  -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }' >/dev/null && break
+                [ "$try" -lt 3 ] || { echo "::warning::could not resolve the thread of review comment $id"; break; }
+                sleep 2
+              done
             fi
           done
           # A lane that crashed or timed out left its threads like a cautious
