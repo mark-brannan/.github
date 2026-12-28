@@ -33,7 +33,7 @@ where the tests reach it.
           touch the same lines the fix is held back and its threads are
           `raced`
   report  the commit's sha (or why there is none) -> one reply per thread,
-          which threads to resolve (the fixed and the rejected ones) and the
+          which threads to resolve (the fixed, the rejected and the deferred ones) and the
           roll-up for the job summary
   nits    when the job broke before the plan: this head's open nits as a gate
           result, for report to defer
