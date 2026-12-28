@@ -248,3 +248,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261227t223719z
 - shared publish.yml takes no inputs; one caller needs none tested on xylarium's next release; no release cut just to test ([#192](https://github.com/mark-brannan/.github/pull/192))
+
+### 20261228t224319z
+- A [nit] posted from a person's account counts as a review's when it opens with the agents' signature, and [nit] beside [should], [blocker], [decide] or [judgment] is not a nit A nit whose commit lost a race is deferred at once, not left to the next run When the fixer job broke before its plan, a nit on another commit is not answered Undo: revert #193 ([#193](https://github.com/mark-brannan/.github/pull/193))
