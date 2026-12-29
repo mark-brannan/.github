@@ -725,7 +725,7 @@ class FollowUpTier(unittest.TestCase):
     """The workflow's own triage, gate and tier scripts over a real repo: a
     push after a review is Sonnet's until the date, and the old skip after."""
 
-    def steps(self, until="2999-01-01", reviews=1, fixer_commits=0, labels="", path="notes/two.md", held=False):
+    def steps(self, until="2999-01-01", reviews=1, fixer_commits=0, labels="", path="notes/two.md", held=False, first="notes/one.md"):
         import yaml
         wf = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())
         steps = {s.get("id"): s for s in wf["jobs"]["triage"]["steps"]}
@@ -741,7 +741,7 @@ class FollowUpTier(unittest.TestCase):
             g(root, "add", "-A")
             g(root, "commit", "-q", "-m", msg)
             return g(root, "rev-parse", "HEAD").stdout.strip()
-        first = push("notes/one.md", "one")
+        first = push(first, "one")
         for i in range(fixer_commits):
             push(f"notes/fix{i}.md", f"fix {i}\n\nClaude-Fixer-Run: {i}")
         head = push(path, "two") if reviews else first
@@ -754,6 +754,7 @@ class FollowUpTier(unittest.TestCase):
         (d / "gh").chmod(0o755)
         env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "PR": "1",
                "RISKY_BUILTIN": wf["env"]["RISKY_BUILTIN"], "FOLLOWUP_MODEL": wf["env"]["FOLLOWUP_MODEL"],
+               "SECURITY_PATHS": wf["env"]["SECURITY_PATHS"],
                "FOLLOWUP_SONNET_UNTIL": until, "GITHUB_STEP_SUMMARY": str(d / "sum")}
         def run(step, **more):
             out = d / f"{step}.out"
@@ -767,9 +768,9 @@ class FollowUpTier(unittest.TestCase):
                         ARETE_MARKER="<!-- claude-review-check:arete-check -->",
                         HOLD_MARKER="<!-- claude-review-hold:arete-check -->")
         gate, _ = run("gate", DECISION=tri["decision"], REASON=tri["reason"], RECHECK=tri["recheck"], SEED_HOME="true",
-                      SEEN="", TOKEN_PRESENT="true", USED="7", PAUSE="false")
+                      SECURITY_PATH=tri["security-path"], SEEN="", TOKEN_PRESENT="true", USED="7", PAUSE="false")
         tier, _ = run("tier", RUN=gate["run"], SUBSTANCE=gate["substance"], OUTCOME=gate["outcome"], WHY=gate["why"],
-                      CHECKS=gate["checks"], CHECKS_WHY=gate["checks-why"], BASE_DECISION=tri["decision"],
+                      CHECKS=gate["checks"], CHECKS_WHY=gate["checks-why"], SECURITY=gate["security"], BASE_DECISION=tri["decision"],
                       BASE_REASON=tri["reason"], DESIGN="0", SUMMARY=str(d / "none"), CHECK_OUTCOME="",
                       DEFAULT_MODEL="claude-opus-5-5", DEEP_MODEL="claude-fable-5-1", DEEP_EFFORT="high",
                       HEAD_SHA=head, BASE="main", LINES="1", FILES="1", CLASSES="", REVIEWS="1", USED="7")
@@ -802,6 +803,75 @@ class FollowUpTier(unittest.TestCase):
     def test_a_held_pull_request_still_gets_arete_check(self):
         _, gate, _, _ = self.steps(held=True)
         self.assertEqual((gate["run"], gate["checks"], gate["maxims"]), ("true", "true", "false"))
+
+
+class SecurityReview(unittest.TestCase):
+    """The built-in security review: which pull requests bring it, and that
+    nothing but a count reaches the public pull request."""
+
+    def job(self):
+        import yaml
+        wf = yaml.safe_load((HERE.parents[1] / "workflows" / "claude-review.yml").read_text())
+        return wf, wf["jobs"]["checks"]["steps"]
+
+    def test_only_a_workflow_or_a_hook_brings_it(self):
+        steps = FollowUpTier.steps.__get__(self)
+        for path, brings in ((".github/workflows/x.yml", True), (".github/actions/a/run.py", True), ("action.yml", True),
+                             ("hooks/gate.py", True), (".claude/hooks/x.sh", True), (".githooks/pre-commit", True),
+                             ("src/hooks/useThing.ts", False), (".mergify.yml", False), ("notes/two.md", False)):
+            # A first review with nothing recorded: every side check runs.
+            _, gate, _, _ = steps(reviews=0, labels="", first=path)
+            self.assertEqual((gate["maxims"], gate["security"]), ("true", str(brings).lower()), path)
+
+    def test_a_push_after_a_review_and_arete_checks_recheck_do_not(self):
+        steps = FollowUpTier.steps.__get__(self)
+        self.assertEqual(steps(path="hooks/gate.py")[1]["security"], "false")
+        self.assertEqual(steps(path="hooks/gate.py", held=True)[1]["security"], "false")
+
+    def summary(self, text):
+        _, steps = self.job()
+        d = Path(tempfile.mkdtemp())
+        (d / "claude-checks").mkdir()
+        f = d / "claude-checks" / "security-summary.md"
+        if text is not None:
+            f.write_text(text)
+        (d / "out").touch()
+        run = next(s["run"] for s in steps if s.get("id") == "found")
+        got = subprocess.run(["bash", "-eo", "pipefail", "-c", run], capture_output=True, text=True,
+                             env={**os.environ, "RUNNER_TEMP": str(d), "GITHUB_OUTPUT": str(d / "out")})
+        self.assertEqual(got.returncode, 0, got.stderr)
+        return f.read_text().strip(), (d / "out").read_text().strip(), got.stdout
+
+    def test_only_the_count_goes_public(self):
+        line = "1 findings: 1 high, 0 medium."
+        self.assertEqual(self.summary(line + "\nhooks/gate.py runs its input\n")[:2], (line, "found=1"))
+        self.assertEqual(self.summary("0 findings: 0 high, 0 medium.")[1], "found=0")
+        for bad in ("1 finding: a token leaks in hooks/gate.py", "1 findings: 1 high, 0 medium. In hooks/gate.py", "", None):
+            text, out, said = self.summary(bad)
+            self.assertEqual(out, "found=unread", bad)
+            self.assertNotIn("gate.py", text + said)
+
+    def test_a_finding_opens_one_thread_a_head(self):
+        _, steps = self.job()
+        run = next(s["run"] for s in steps if "Open a thread" in s.get("name", ""))
+        for already in (False, True):
+            d = Path(tempfile.mkdtemp())
+            (d / "claude-checks").mkdir()
+            (d / "claude-checks" / "security-summary.md").write_text("1 findings: 1 high, 0 medium.\n")
+            (d / "gh").write_text(f"""#!/bin/sh
+case "$*" in *POST*) cp "$RUNNER_TEMP/claude-checks/thread.json" {d}/posted;; *) {"echo 7" if already else ":"};; esac
+""")
+            (d / "gh").chmod(0o755)
+            got = subprocess.run(["bash", "-eo", "pipefail", "-c", run], capture_output=True, text=True,
+                                 env={**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "RUNNER_TEMP": str(d), "PR": "1",
+                                      "GITHUB_REPOSITORY": "o/r", "HEAD_SHA": "0123456789ab", "FILE": "hooks/gate.py",
+                                      "KEPT": "reports/r/pr-1/01234567-security.md", "STATE_REPO": "o/state"})
+            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+            self.assertEqual((d / "posted").exists(), not already)
+            if not already:
+                sent = json.loads((d / "posted").read_text())
+                self.assertEqual((sent["path"], sent["subject_type"], sent["commit_id"]), ("hooks/gate.py", "file", "0123456789ab"))
+                self.assertIn("reports/r/pr-1/01234567-security.md", sent["body"])
 
 
 def g(root, *args):
