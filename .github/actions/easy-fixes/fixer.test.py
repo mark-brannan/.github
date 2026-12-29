@@ -818,6 +818,7 @@ class SecurityReview(unittest.TestCase):
         steps = FollowUpTier.steps.__get__(self)
         for path, brings in ((".github/workflows/x.yml", True), (".github/actions/a/run.py", True), ("action.yml", True),
                              ("hooks/gate.py", True), (".claude/hooks/x.sh", True), (".githooks/pre-commit", True),
+                             (".claude/settings.json", True), ("settings.json", True),
                              ("src/hooks/useThing.ts", False), (".mergify.yml", False), ("notes/two.md", False)):
             # A first review with nothing recorded: every side check runs.
             _, gate, _, _ = steps(reviews=0, labels="", first=path)
@@ -828,7 +829,7 @@ class SecurityReview(unittest.TestCase):
         self.assertEqual(steps(path="hooks/gate.py")[1]["security"], "false")
         self.assertEqual(steps(path="hooks/gate.py", held=True)[1]["security"], "false")
 
-    def summary(self, text):
+    def summary(self, text, outcome="success"):
         _, steps = self.job()
         d = Path(tempfile.mkdtemp())
         (d / "claude-checks").mkdir()
@@ -836,11 +837,14 @@ class SecurityReview(unittest.TestCase):
         if text is not None:
             f.write_text(text)
         (d / "out").touch()
-        run = next(s["run"] for s in steps if s.get("id") == "found")
+        step = next(s for s in steps if s.get("id") == "found")
+        # The step must run whenever its file could be posted, a failed run's too.
+        self.assertEqual(step["if"], "always() && steps.security.outputs.execution_file != ''")
+        run = step["run"]
         got = subprocess.run(["bash", "-eo", "pipefail", "-c", run], capture_output=True, text=True,
-                             env={**os.environ, "RUNNER_TEMP": str(d), "GITHUB_OUTPUT": str(d / "out")})
+                             env={**os.environ, "RUNNER_TEMP": str(d), "GITHUB_OUTPUT": str(d / "out"), "SECURITY_OUTCOME": outcome})
         self.assertEqual(got.returncode, 0, got.stderr)
-        return f.read_text().strip(), (d / "out").read_text().strip(), got.stdout
+        return f.read_text().strip() if f.exists() else None, (d / "out").read_text().strip(), got.stdout
 
     def test_only_the_count_goes_public(self):
         line = "1 findings: 1 high, 0 medium."
@@ -850,6 +854,8 @@ class SecurityReview(unittest.TestCase):
             text, out, said = self.summary(bad)
             self.assertEqual(out, "found=unread", bad)
             self.assertNotIn("gate.py", text + said)
+        # A failed run's detail is removed, and it opens no thread.
+        self.assertEqual(self.summary("a token leaks in hooks/gate.py", outcome="error_during_execution")[:2], (None, ""))
 
     def test_a_finding_opens_one_thread_a_head(self):
         _, steps = self.job()
