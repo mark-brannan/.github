@@ -426,7 +426,7 @@ env:
   # and what runs on every tool call or commit. Same pattern form as above.
   SECURITY_PATHS: >-
     .github/workflows/* .github/actions/* action.yml */action.yml
-    .claude/hooks/* hooks/* .githooks/*
+    .claude/hooks/* .claude/settings.json .claude/settings.*.json hooks/* .githooks/*
 
 # Queue rather than cancel: a cancelled review has already spent its tokens
 # and never records its fingerprint, so the replacement run would spend them
@@ -2225,14 +2225,20 @@ jobs:
       # in its summary could name an open hole. `found` is the number of
       # findings, or `unread` when the line is not a count. A run that failed
       # has neither: the check's own step is red.
-      - if: always() && steps.security-cost.outputs.outcome == 'success'
+      - if: always() && steps.security.outputs.execution_file != ''
         name: Keep only the count in the security review's public summary
         id: found
+        env:
+          SECURITY_OUTCOME: ${{ steps.security-cost.outputs.outcome }}
         run: |
           f="$RUNNER_TEMP/claude-checks/security-summary.md"
           line=$(head -n 1 "$f" 2>/dev/null | tr -d '\r') || line=
           if [[ "$line" =~ ^([0-9]{1,3})\ findings?:\ [0-9]{1,3}\ high,\ [0-9]{1,3}\ medium\.?$ ]]; then
             found=${BASH_REMATCH[1]}
+          elif [ "$SECURITY_OUTCOME" != success ]; then
+            rm -f "$f"
+            echo "security-review: run did not succeed; summary removed"
+            exit 0
           else
             found=unread line="It gave no readable count of its findings."
           fi
