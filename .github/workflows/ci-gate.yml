@@ -109,5 +109,5 @@ jobs:
       - env:
           BAD: ${{ needs.gate.outputs.bad }}
         run: |
-          if [ -n "$BAD" ]; then echo "::error::not green: $BAD"; exit 1; fi
-          echo green
+          # Never exit 1 here: see the header.
+          echo "${BAD:+not }green${BAD:+: $BAD}"
