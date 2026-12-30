@@ -58,8 +58,7 @@ queue_rules:
 # needs Merge Protections switched on for the repository in Mergify's
 # dashboard; no merge_protections rules are defined, so nothing else changes.
 # This replaces two `queue` rules: Mergify retires pull_request_rules
-# (Workflow Automation) on 2027-12-31. The two label rules that also lived
-# here moved to .github/workflows/pr-labels.yml.
+# (Workflow Automation) on 2027-12-31.
 merge_protections_settings:
   auto_merge_conditions:
     - base=main
