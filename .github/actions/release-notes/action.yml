@@ -1,0 +1,21 @@
+name: release-notes
+description: >
+  Writes the release note of every pull request merged since the last tag into
+  that pull request, where release-please reads it. release-notes.mjs beside
+  this file says what a note is made of. Called by release-please.yml's `notes`
+  input, after a full-history checkout.
+
+inputs:
+  upstreams:
+    description: The packages whose own changes are listed when a bump of them ships, as JSON
+    required: false
+    default: '{}'
+
+runs:
+  using: composite
+  steps:
+    - run: node "$GITHUB_ACTION_PATH/release-notes.mjs"
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        UPSTREAMS: ${{ inputs.upstreams }}
