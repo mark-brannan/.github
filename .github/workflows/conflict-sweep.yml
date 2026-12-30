@@ -1,10 +1,16 @@
 name: Conflict sweep
 
-# Shared by every repository: a push to main wakes it, it asks GitHub which
-# open pull requests conflict with their base, and it hands each to the shared
-# fixer (the `fixer` job in claude-review.yml here), which merges the base in
-# and resolves it. Then it asks GitHub again: the run is green only when the
-# conflict is gone.
+# Shared by every repository: a push wakes it, it asks GitHub which open pull
+# requests conflict with their base, and it hands each to the shared fixer (the
+# `fixer` job in claude-review.yml here), which merges the base in and resolves
+# it. Then it asks GitHub again: the run is green only when the conflict is
+# gone.
+#
+# A push to the default branch, or a dispatch, sweeps every open pull request.
+# A push to another branch sweeps only the pull requests with that branch as
+# head or base, so its red or green lands on the branch that was pushed. Such a
+# run queues per branch: in one shared group it could replace the pending sweep
+# of the default branch.
 #
 # No label is involved. GitHub does not run `pull_request` workflows on a pull
 # request that conflicts, so a label going on could not wake this; it only hid
@@ -31,7 +37,9 @@ name: Conflict sweep
 #   name: Conflict sweep
 #   on:
 #     push:
-#       branches: [main]
+#       # Every branch, so a conflict made by pushing to a branch is caught at
+#       # once. Mergify's queue branches are its own.
+#       branches: ['**', '!mergify/**']
 #     workflow_dispatch:
 #       inputs:
 #         force:
@@ -81,7 +89,7 @@ on:
 # `concurrency: group: conflict-sweep` would share the group with its own
 # called workflow, and GitHub cancels both as a deadlock.
 concurrency:
-  group: shared-conflict-sweep
+  group: shared-conflict-sweep${{ github.event_name == 'push' && github.ref_name != github.event.repository.default_branch && format('-{0}', github.ref_name) || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -110,6 +118,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force }}
           HAS_APP: ${{ secrets.AGENT_BOT_APP_ID != '' && secrets.AGENT_BOT_PRIVATE_KEY != '' }}
+          # Set only on a push to a branch that is not the default one.
+          PUSHED: ${{ github.event_name == 'push' && github.ref_name != github.event.repository.default_branch && github.ref_name || '' }}
         run: |
           set -uo pipefail
           case "$MAX_NUDGES" in ''|*[!0-9]*) echo "::error::max-nudges must be a whole number, got '$MAX_NUDGES'"; exit 1 ;; esac
@@ -130,6 +140,7 @@ jobs:
                   commits(last: 1) { nodes { commit { status { context(name: "conflict-sweep") { state } } } } } } } } }' \
               --jq '.data.repository.pullRequests.nodes[]
                 | select((.isDraft or .isCrossRepository | not) and ([.labels.nodes[].name] | index("fixer:skip") | not))
+                | select(env.PUSHED == "" or .headRefName == env.PUSHED or .baseRefName == env.PUSHED)
                 | [.number, .mergeable, .headRefOid, .baseRefName, .headRefName,
                    (.commits.nodes[0].commit.status.context.state // "NONE")] | @tsv'
           }
