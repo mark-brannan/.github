@@ -9,7 +9,7 @@ workflows; the substance lives here, once.
 | `.mergify.yml` | `extends: .github` in the repository's `.mergify.yml` |
 | `.github/workflows/ci-gate.yml` | `uses: mark-brannan/.github/.github/workflows/ci-gate.yml@main` from a job named `ci-gate` |
 | `.github/workflows/claude-review.yml` | `uses: mark-brannan/.github/.github/workflows/claude-review.yml@main`; labels `review:skip` and `review:deep` override its triage |
-| `.github/workflows/conflict-sweep.yml` | `uses: mark-brannan/.github/.github/workflows/conflict-sweep.yml@main`; fixes conflicting PRs when main moves |
+| `.github/workflows/conflict-sweep.yml` | `uses: mark-brannan/.github/.github/workflows/conflict-sweep.yml@main`; fixes conflicting PRs when main or the PR's branch is pushed |
 | `.github/workflows/pr-labels.yml` | `uses: mark-brannan/.github/.github/workflows/pr-labels.yml@main`; holds `Has Conflict` and `fixup-hard` on PRs |
 | `.github/workflows/nonempty-diff.yml` | `uses: mark-brannan/.github/.github/workflows/nonempty-diff.yml@main`; fails an empty PR, any PR that adds a line starting with a tab, and any repo whose `CLAUDE.md` is not just an import of `AGENTS.md`; files exempt from the tab check are listed in `.github/config/no-tabs-allowlist.txt` |
 | `.github/workflows/changelog-line.yml` | `uses: mark-brannan/.github/.github/workflows/changelog-line.yml@main`, with `pull-requests: read`, in `ci-gate`'s needs; fails a PR the release notes would list whose description has no "Changelog line" |
