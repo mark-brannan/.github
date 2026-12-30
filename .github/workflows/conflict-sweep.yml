@@ -1,10 +1,16 @@
 name: Conflict sweep
 
-# Shared by every repository: a push to main wakes it, it asks GitHub which
-# open pull requests conflict with their base, and it hands each to the shared
-# fixer (the `fixer` job in claude-review.yml here), which merges the base in
-# and resolves it. Then it asks GitHub again: the run is green only when the
-# conflict is gone.
+# Shared by every repository: a push wakes it, it asks GitHub which open pull
+# requests conflict with their base, and it hands each to the shared fixer (the
+# `fixer` job in claude-review.yml here), which merges the base in and resolves
+# it. Then it asks GitHub again: the run is green only when the conflict is
+# gone.
+#
+# A push to the default branch, or a dispatch, sweeps every open pull request.
+# A push to another branch sweeps only the pull requests with that branch as
+# head or base, so its red or green lands on the branch that was pushed. Such a
+# run queues per branch: in one shared group it could replace the pending sweep
+# of the default branch.
 #
 # No label is involved. GitHub does not run `pull_request` workflows on a pull
 # request that conflicts, so a label going on could not wake this; it only hid
@@ -19,8 +25,9 @@ name: Conflict sweep
 # `conflict-sweep` commit status on the head says how it went: `pending` while
 # the fixer works, `success` once the conflict is gone, `failure` when the
 # fixer ran and it is still there (its comment says why), `error` when the run
-# broke. Only `failure` stops the next sweep from trying that head again; a
-# push to the branch is a new head. `force` ignores it.
+# broke. A `failure`, or a `pending` under half an hour old, stops another sweep
+# from taking that head; a push to the branch is a new head. `force` ignores
+# both.
 #
 # Each hand-over leaves a `conflict-latency` notice with the push that caused
 # it and the delay; .github/scripts/conflict_latency.py reads them back.
@@ -31,7 +38,9 @@ name: Conflict sweep
 #   name: Conflict sweep
 #   on:
 #     push:
-#       branches: [main]
+#       # Every branch, so a conflict made by pushing to a branch is caught at
+#       # once. Mergify's queue branches are its own.
+#       branches: ['**', '!mergify/**']
 #     workflow_dispatch:
 #       inputs:
 #         force:
@@ -81,7 +90,7 @@ on:
 # `concurrency: group: conflict-sweep` would share the group with its own
 # called workflow, and GitHub cancels both as a deadlock.
 concurrency:
-  group: shared-conflict-sweep
+  group: shared-conflict-sweep${{ github.event_name == 'push' && github.ref_name != github.event.repository.default_branch && format('-{0}', github.ref_name) || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -92,6 +101,9 @@ env:
 
 jobs:
   sweep:
+    # A run Dependabot starts gets no secrets and can hand nothing over. Skipped
+    # here, it takes no runner and writes no missing-secrets warning.
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -110,6 +122,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force }}
           HAS_APP: ${{ secrets.AGENT_BOT_APP_ID != '' && secrets.AGENT_BOT_PRIVATE_KEY != '' }}
+          # Set only on a push to a branch that is not the default one.
+          PUSHED: ${{ github.event_name == 'push' && github.ref_name != github.event.repository.default_branch && github.ref_name || '' }}
         run: |
           set -uo pipefail
           case "$MAX_NUDGES" in ''|*[!0-9]*) echo "::error::max-nudges must be a whole number, got '$MAX_NUDGES'"; exit 1 ;; esac
@@ -127,11 +141,13 @@ jobs:
                 pullRequests(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
                   number mergeable isDraft isCrossRepository headRefOid headRefName baseRefName
                   labels(first: 50) { nodes { name } }
-                  commits(last: 1) { nodes { commit { status { context(name: "conflict-sweep") { state } } } } } } } } }' \
+                  commits(last: 1) { nodes { commit { status { context(name: "conflict-sweep") { state createdAt } } } } } } } } }' \
               --jq '.data.repository.pullRequests.nodes[]
                 | select((.isDraft or .isCrossRepository | not) and ([.labels.nodes[].name] | index("fixer:skip") | not))
+                | select(env.PUSHED == "" or .headRefName == env.PUSHED or .baseRefName == env.PUSHED)
                 | [.number, .mergeable, .headRefOid, .baseRefName, .headRefName,
-                   (.commits.nodes[0].commit.status.context.state // "NONE")] | @tsv'
+                   (.commits.nodes[0].commit.status.context.state // "NONE"),
+                   (.commits.nodes[0].commit.status.context.createdAt // "1970-01-01T00:00:00Z")] | @tsv'
           }
           # The first read only makes GitHub start working `mergeable` out; its
           # answer can predate the push. A failed listing fails the job.
@@ -151,7 +167,7 @@ jobs:
               --jq '[.[] | select(.activity_type != "branch_deletion") | .timestamp][0] // empty | fromdateiso8601' 2>/dev/null
           }
           picked=()
-          while IFS=$'\t' read -r -u 3 pr state sha base head was; do
+          while IFS=$'\t' read -r -u 3 pr state sha base head was since; do
             [ -n "$pr" ] || continue
             echo "PR #$pr: $state (conflict-sweep: $was)"
             case "$state" in
@@ -160,6 +176,11 @@ jobs:
             esac
             if [ "$was" = FAILURE ] && [ "$FORCE" != true ]; then
               echo "  the fixer could not resolve ${sha:0:8}; waiting for a push"; continue
+            fi
+            # A branch's run and the default branch's run side by side. Half an
+            # hour outlasts the fixer; an older pending is a run that was killed.
+            if [ "$was" = PENDING ] && [ "$FORCE" != true ] && [ $(($(date -u +%s) - $(date -ud "$since" +%s))) -lt 1800 ]; then
+              echo "  another sweep has ${sha:0:8} with the fixer"; continue
             fi
             if [ "${#picked[@]}" -ge "$MAX_NUDGES" ]; then
               echo "::warning::PR #$pr conflicts but $MAX_NUDGES were picked already; the next sweep takes it"; continue
