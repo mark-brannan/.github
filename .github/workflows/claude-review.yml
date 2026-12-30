@@ -426,7 +426,7 @@ env:
   # and what runs on every tool call or commit, with the settings that wire
   # it in. Same pattern form as above.
   SECURITY_PATHS: >-
-    .github/workflows/* .github/actions/* action.yml */action.yml
+    .github/workflows/* .github/actions/* .github/scripts/* action.yml */action.yml
     .claude/hooks/* .claude/settings.json .claude/settings.*.json
     hooks/* settings.json settings.*.json .githooks/*
 
