@@ -257,3 +257,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261230t071124z
 - ci-gate's why job always passes and carries the verdict in its name alone, rather than the queue ignoring that name Undo: put exit 1 back in why and exclude ci-gate / not green in .mergify.yml ([#195](https://github.com/mark-brannan/.github/pull/195))
+
+### 20261230t080349z
+- the dead Has Conflict trigger in other repos' conflict-sweep callers is left alone Undo: remove the trigger in each caller ([#198](https://github.com/mark-brannan/.github/pull/198))
