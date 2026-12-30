@@ -32,6 +32,12 @@ name: ci-gate
 # next to the gate. Same information is in the gate's step summary for the
 # Checks tab. Do not add `why` to a ruleset: its name changes.
 #
+# `why` always succeeds, whatever its name says. Mergify remembers a failed
+# check until the head commit changes or a check of the same name passes, and
+# a rerun that ends green has another name, "ci-gate / green". A failed `why`
+# would therefore keep `#check-failure=0` unmet, and the pull request out of
+# the merge queue, after the gate itself had passed. `gate` is what fails.
+#
 # A job can say more than its own name. Give it a `why` output, one short
 # line set on failure ("prt.test.py: test_sum"), and the check reads
 # "ci-gate / not green: tool-tests (prt.test.py: test_sum)". Optional: a job
@@ -103,5 +109,5 @@ jobs:
       - env:
           BAD: ${{ needs.gate.outputs.bad }}
         run: |
-          if [ -n "$BAD" ]; then echo "::error::not green: $BAD"; exit 1; fi
-          echo green
+          # Never exit 1 here: see the header.
+          echo "${BAD:+not }green${BAD:+: $BAD}"
