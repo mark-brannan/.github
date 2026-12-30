@@ -204,10 +204,17 @@ jobs:
           persist-credentials: false
       - run: python3 .github/scripts/agents_md.test.py
 
+  # No deciding verb on a line of docs/decisions.md (docs/budgets.json turns
+  # on that one rule of the shared engine); seconds.
+  prose-budget:
+    permissions:
+      contents: read
+    uses: $/.github/workflows/prose-budget.yml
+
   # The single required status check. `always()` lets it evaluate when a
   # dependency failed or was skipped instead of inheriting the skip.
   ci-gate:
-    needs: [nonempty, pr-title, secret-scan, workflow-audit, complexity-tests, coverage-tests, headless-run-cost-tests, easy-fixes-tests, duplication-tests, golden-diff-tests, show-dont-tell-tests, followup-check-tests, review-metrics-tests, conflict-latency-tests, agents-md-tests, refuto-tests]
+    needs: [nonempty, pr-title, secret-scan, workflow-audit, complexity-tests, coverage-tests, headless-run-cost-tests, easy-fixes-tests, duplication-tests, golden-diff-tests, show-dont-tell-tests, followup-check-tests, review-metrics-tests, conflict-latency-tests, agents-md-tests, refuto-tests, prose-budget]
     if: always()
     permissions: {}
     uses: $/.github/workflows/ci-gate.yml

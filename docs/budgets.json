@@ -1,0 +1,9 @@
+{
+  "$comment": "Rules for the shared prose-budget engine. Only decision_verbs is on: a decisions line carries no deciding verb (ruled, ruling, decided, approved) outside quotes or inline code.",
+  "sections": false,
+  "delta": false,
+  "narration": false,
+  "voice": false,
+  "land_alone": false,
+  "decision_verbs": {}
+}
