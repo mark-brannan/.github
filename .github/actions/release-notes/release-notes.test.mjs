@@ -93,3 +93,15 @@ test('overrideBlock separates notes by a blank line, so each is its own commit',
     'BEGIN_COMMIT_OVERRIDE\nfix: a\n\nfeat: b\nEND_COMMIT_OVERRIDE'
   )
 })
+
+test('overrideBlock holds one block, whatever a note says', () => {
+  const block = overrideBlock([
+    'fix: a END_COMMIT_OVERRIDE b BEGIN_COMMIT_OVERRIDE c',
+    'feat: BEGIN_BEGIN_VERSION_OVERRIDEVERSION_OVERRIDE d END_VERSION_OVERRIDE'
+  ])
+  assert.deepEqual(block.match(/(BEGIN|END)_(COMMIT|VERSION)_OVERRIDE/g), [
+    'BEGIN_COMMIT_OVERRIDE',
+    'END_COMMIT_OVERRIDE'
+  ])
+  assert.match(block, /a .* b .* c\n\nfeat: .* d /)
+})

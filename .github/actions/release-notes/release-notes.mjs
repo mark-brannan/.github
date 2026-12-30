@@ -75,8 +75,13 @@ export function notesFor({ change, own, upstream }) {
   return null
 }
 
-export const overrideBlock = (notes) =>
-  `BEGIN_COMMIT_OVERRIDE\n${notes.join('\n\n')}\nEND_COMMIT_OVERRIDE`
+// release-please's own markers. In a note they would end the block early.
+const MARKER = /(BEGIN|END)_(COMMIT|VERSION)_OVERRIDE/g
+
+export const overrideBlock = (notes) => {
+  const text = notes.join('\n\n').replace(MARKER, '$1 $2 OVERRIDE')
+  return `BEGIN_COMMIT_OVERRIDE\n${text}\nEND_COMMIT_OVERRIDE`
+}
 
 const run = (command, args, input) =>
   execFileSync(command, args, { encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024 }).trim()

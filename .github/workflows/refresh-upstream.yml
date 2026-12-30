@@ -38,7 +38,14 @@ on:
       regenerate:
         description: >-
           An npm script that rebuilds checked-in files from the upstream, run
-          on the new version; what it changes joins the commit.
+          on the new version. What it changes under `generated` joins the
+          commit.
+        type: string
+        default: ''
+      generated:
+        description: >-
+          With `regenerate`: the paths it writes, separated by spaces. A
+          change anywhere else fails the run.
         type: string
         default: ''
     secrets:
@@ -50,7 +57,83 @@ on:
 permissions: {}
 
 jobs:
-  refresh:
+  # Runs the upstream's code, so it holds no secret. The commit is a job of its
+  # own, on a fresh runner, and takes what this one made as files only.
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      moved: ${{ steps.move.outputs.moved }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Move the packages to the tip of their branch
+        id: move
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          read -ra packages <<< "$PACKAGES"
+          npm update "${packages[@]}" --package-lock-only --ignore-scripts
+          git diff --quiet -- package-lock.json || echo "moved=true" >> "$GITHUB_OUTPUT"
+
+      # Before the script below runs, so the script cannot change it.
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: refresh-lockfile
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Rebuild the files made from them
+        if: inputs.regenerate != '' && steps.move.outputs.moved == 'true'
+        env:
+          SCRIPT: ${{ inputs.regenerate }}
+          GENERATED: ${{ inputs.generated }}
+        run: |
+          set -euo pipefail
+          read -ra generated <<< "$GENERATED"
+          if [ "${#generated[@]}" -eq 0 ]; then
+            echo "::error::regenerate is set, so generated must name the paths it writes"
+            exit 1
+          fi
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run "$SCRIPT"
+
+          others=$(git status --porcelain --untracked-files=all -- . \
+            ':(exclude)package-lock.json' "${generated[@]/#/:(exclude)}")
+          if [ -n "$others" ]; then
+            echo "::error::$SCRIPT changed files outside generated:"
+            echo "$others"
+            exit 1
+          fi
+          # The upload would follow a symlink.
+          irregular=$(find "${generated[@]}" ! -type f ! -type d)
+          if [ -n "$irregular" ]; then
+            echo "::error::not a regular file:"
+            echo "$irregular"
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/generated"
+          cp -RP --parents -- "${generated[@]}" "$RUNNER_TEMP/generated"
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: inputs.regenerate != '' && steps.move.outputs.moved == 'true'
+        with:
+          name: refresh-generated
+          path: ${{ runner.temp }}/generated
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  commit:
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -65,26 +148,32 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v7
+      - uses: actions/download-artifact@v8.0.2
         with:
-          node-version: 22
+          name: refresh-lockfile
+          path: ${{ runner.temp }}/lockfile
 
-      - name: Move the packages to the tip of their branch
-        run: |
-          read -ra packages <<< "$PACKAGES"
-          npm update "${packages[@]}" --package-lock-only
+      - uses: actions/download-artifact@v8.0.2
+        if: inputs.regenerate != '' && needs.build.outputs.moved == 'true'
+        with:
+          name: refresh-generated
+          path: ${{ runner.temp }}/generated
 
-      - name: Rebuild the files made from them
-        if: inputs.regenerate != ''
+      # Only the lockfile and the declared paths, whatever else was uploaded.
+      - name: Put the new files in place
         env:
-          SCRIPT: ${{ inputs.regenerate }}
+          GENERATED: ${{ inputs.generated }}
         run: |
-          git diff --quiet -- package-lock.json && exit 0
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm run "$SCRIPT"
+          set -euo pipefail
+          cp -- "$RUNNER_TEMP/lockfile/package-lock.json" package-lock.json
+          [ -d "$RUNNER_TEMP/generated" ] || exit 0
+          read -ra generated <<< "$GENERATED"
+          for path in "${generated[@]%/}"; do
+            rm -rf -- "$path"
+            mkdir -p -- "$(dirname -- "$path")"
+            cp -RP -- "$RUNNER_TEMP/generated/$path" "$path"
+          done
 
-      # After the steps that run the upstream's code, so none of it sees the
-      # token.
       - uses: actions/create-github-app-token@v3
         id: app-token
         with:
@@ -135,6 +224,10 @@ jobs:
           entries='[]'
           while IFS= read -r path; do
             sha=null
+            if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
+              echo "::error::not a regular file: $path"
+              exit 1
+            fi
             if [ -e "$path" ]; then
               sha=$(gh api "repos/$GITHUB_REPOSITORY/git/blobs" \
                 -F content=@"$path" -f encoding=utf-8 --jq '.sha | tojson')
