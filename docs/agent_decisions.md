@@ -254,3 +254,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261229t020206z
 - the security pass runs on Sonnet at medium effort a security finding opens a thread, not only a comment only the count of security findings is public; the report is private hooks/ at a repository root is a built-in security path Undo: delete the thread step, change --model, or edit SECURITY_PATHS in claude-review.yml ([#194](https://github.com/mark-brannan/.github/pull/194))
+
+### 20261230t071124z
+- ci-gate's why job always passes and carries the verdict in its name alone, rather than the queue ignoring that name Undo: put exit 1 back in why and exclude ci-gate / not green in .mergify.yml ([#195](https://github.com/mark-brannan/.github/pull/195))
