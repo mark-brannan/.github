@@ -25,8 +25,9 @@ name: Conflict sweep
 # `conflict-sweep` commit status on the head says how it went: `pending` while
 # the fixer works, `success` once the conflict is gone, `failure` when the
 # fixer ran and it is still there (its comment says why), `error` when the run
-# broke. Only `failure` stops the next sweep from trying that head again; a
-# push to the branch is a new head. `force` ignores it.
+# broke. A `failure`, or a `pending` under half an hour old, stops another sweep
+# from taking that head; a push to the branch is a new head. `force` ignores
+# both.
 #
 # Each hand-over leaves a `conflict-latency` notice with the push that caused
 # it and the delay; .github/scripts/conflict_latency.py reads them back.
@@ -100,6 +101,9 @@ env:
 
 jobs:
   sweep:
+    # A run Dependabot starts gets no secrets and can hand nothing over. Skipped
+    # here, it takes no runner and writes no missing-secrets warning.
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -137,12 +141,13 @@ jobs:
                 pullRequests(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
                   number mergeable isDraft isCrossRepository headRefOid headRefName baseRefName
                   labels(first: 50) { nodes { name } }
-                  commits(last: 1) { nodes { commit { status { context(name: "conflict-sweep") { state } } } } } } } } }' \
+                  commits(last: 1) { nodes { commit { status { context(name: "conflict-sweep") { state createdAt } } } } } } } } }' \
               --jq '.data.repository.pullRequests.nodes[]
                 | select((.isDraft or .isCrossRepository | not) and ([.labels.nodes[].name] | index("fixer:skip") | not))
                 | select(env.PUSHED == "" or .headRefName == env.PUSHED or .baseRefName == env.PUSHED)
                 | [.number, .mergeable, .headRefOid, .baseRefName, .headRefName,
-                   (.commits.nodes[0].commit.status.context.state // "NONE")] | @tsv'
+                   (.commits.nodes[0].commit.status.context.state // "NONE"),
+                   (.commits.nodes[0].commit.status.context.createdAt // "1970-01-01T00:00:00Z")] | @tsv'
           }
           # The first read only makes GitHub start working `mergeable` out; its
           # answer can predate the push. A failed listing fails the job.
@@ -162,7 +167,7 @@ jobs:
               --jq '[.[] | select(.activity_type != "branch_deletion") | .timestamp][0] // empty | fromdateiso8601' 2>/dev/null
           }
           picked=()
-          while IFS=$'\t' read -r -u 3 pr state sha base head was; do
+          while IFS=$'\t' read -r -u 3 pr state sha base head was since; do
             [ -n "$pr" ] || continue
             echo "PR #$pr: $state (conflict-sweep: $was)"
             case "$state" in
@@ -171,6 +176,11 @@ jobs:
             esac
             if [ "$was" = FAILURE ] && [ "$FORCE" != true ]; then
               echo "  the fixer could not resolve ${sha:0:8}; waiting for a push"; continue
+            fi
+            # A branch's run and the default branch's run side by side. Half an
+            # hour outlasts the fixer; an older pending is a run that was killed.
+            if [ "$was" = PENDING ] && [ "$FORCE" != true ] && [ $(($(date -u +%s) - $(date -ud "$since" +%s))) -lt 1800 ]; then
+              echo "  another sweep has ${sha:0:8} with the fixer"; continue
             fi
             if [ "${#picked[@]}" -ge "$MAX_NUDGES" ]; then
               echo "::warning::PR #$pr conflicts but $MAX_NUDGES were picked already; the next sweep takes it"; continue
