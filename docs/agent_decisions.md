@@ -260,3 +260,6 @@ heading is the UTC stamp, so `agent_decisions.md#<stamp>` links one entry.
 
 ### 20261230t080349z
 - the dead Has Conflict trigger in other repos' conflict-sweep callers is left alone Undo: remove the trigger in each caller ([#198](https://github.com/mark-brannan/.github/pull/198))
+
+### 20270101t010743z
+- fixer: a person's reply in a thread skips both round caps fixer: a replied thread runs on Sonnet or Opus by path, never Haiku fixer: a person's reply may change what a governing document requires, as far as its words say fixer: an answer resolves a thread only when the reply says resolve or close fixer: a person's reply on a thread an untrusted user opened is taken, without showing the untrusted text ([#202](https://github.com/mark-brannan/.github/pull/202))
