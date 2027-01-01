@@ -1,0 +1,69 @@
+name: goldens-history
+
+# The goldens history sheet: before / after / diff and the golden-diff engine's score for every golden
+# the last N golden-touching commits changed. The script is .github/scripts/goldens-history.mjs, run
+# with the same engine golden-diff.yml uses; the sheet (index.html, history.md, history.json, images/)
+# is the `goldens-history` artifact. Call it on dispatch only: a measurement, never a gate.
+#
+#     on:
+#       workflow_dispatch:
+#         inputs:
+#           n:
+#             type: string
+#             default: "20"
+#     permissions:
+#       contents: read
+#     jobs:
+#       goldens-history:
+#         uses: mark-brannan/.github/.github/workflows/goldens-history.yml@main
+#         with:
+#           n: ${{ inputs.n }}
+#           golden-dir: goldens/
+on:
+  workflow_call:
+    inputs:
+      golden-dir:
+        description: "The goldens' directory, relative to the repo root, with a trailing slash"
+        type: string
+        required: true
+      n:
+        description: "How many of the latest golden-touching commits to walk"
+        type: string
+        default: "20"
+      engine-ref:
+        description: "Ref of mark-brannan/.github to fetch the script and engine from; override to try a branch before it lands"
+        type: string
+        default: main
+
+jobs:
+  goldens-history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      ENGINE_DIR: ${{ github.workspace }}/.golden-diff-engine/.github/scripts
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - uses: actions/checkout@v7
+        with:
+          repository: mark-brannan/.github
+          ref: ${{ inputs.engine-ref }}
+          sparse-checkout: |
+            /.github/scripts/goldens-history.mjs
+            /.github/scripts/golden-diff.mjs
+            /.github/scripts/golden-diff/
+          sparse-checkout-cone-mode: false
+          path: .golden-diff-engine
+          persist-credentials: false
+      - name: Install the engine's libraries from its lockfile
+        run: npm ci --prefix "$ENGINE_DIR/golden-diff" --no-audit --no-fund
+      - name: Walk the goldens' history
+        shell: bash # pipefail, so a failed script fails the step, not just tee
+        env:
+          N: ${{ inputs.n }}
+          GOLDEN_DIR: ${{ inputs.golden-dir }}
+        run: node "$ENGINE_DIR/goldens-history.mjs" "$N" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with: { name: goldens-history, path: out/goldens-history, retention-days: 30, if-no-files-found: error }
