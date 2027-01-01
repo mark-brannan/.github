@@ -1,0 +1,260 @@
+name: Refresh upstream
+
+# For a repository whose package.json names an upstream by branch
+# (`github:owner/repo#main`): the lockfile records the commit that branch was
+# at, and nothing else moves it. This moves it to the branch's tip, in a pull
+# request that merges itself when the required `ci-gate / gate` check is green
+# and not before. The title is a `fix(deps)`, so release-please cuts a release
+# for it; release-please.yml's `notes` input then replaces the title with what
+# changed upstream.
+#
+#     on:
+#       schedule:
+#         - cron: "17 */6 * * *"
+#       workflow_dispatch:
+#     permissions:
+#       contents: read
+#     jobs:
+#       refresh:
+#         uses: mark-brannan/.github/.github/workflows/refresh-upstream.yml@main
+#         with:
+#           packages: colregs
+#         secrets:
+#           RELEASE_PLEASE_APP_CLIENT_ID: ${{ secrets.RELEASE_PLEASE_APP_CLIENT_ID }}
+#           RELEASE_PLEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+#
+# The commit goes through the REST git-data API, so GitHub signs it; the
+# rulesets require verified signatures. Commit and pull request use the
+# release-please App's token: a pull request made with GITHUB_TOKEN starts no
+# workflows, so its checks would never run and auto-merge would wait forever.
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: The upstream packages to move, separated by spaces.
+        type: string
+        required: true
+      regenerate:
+        description: >-
+          An npm script that rebuilds checked-in files from the upstream, run
+          on the new version. What it changes under `generated` joins the
+          commit.
+        type: string
+        default: ''
+      generated:
+        description: >-
+          With `regenerate`: the paths it writes, separated by spaces. A
+          change anywhere else fails the run.
+        type: string
+        default: ''
+    secrets:
+      RELEASE_PLEASE_APP_CLIENT_ID:
+        required: true
+      RELEASE_PLEASE_APP_PRIVATE_KEY:
+        required: true
+
+permissions: {}
+
+jobs:
+  # Runs the upstream's code, so it holds no secret. The commit is a job of its
+  # own, on a fresh runner, and takes what this one made as files only.
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      moved: ${{ steps.move.outputs.moved }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Move the packages to the tip of their branch
+        id: move
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          read -ra packages <<< "$PACKAGES"
+          npm update "${packages[@]}" --package-lock-only --ignore-scripts
+          git diff --quiet -- package-lock.json || echo "moved=true" >> "$GITHUB_OUTPUT"
+
+      # Before the script below runs, so the script cannot change it.
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: refresh-lockfile
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Rebuild the files made from them
+        if: inputs.regenerate != '' && steps.move.outputs.moved == 'true'
+        env:
+          SCRIPT: ${{ inputs.regenerate }}
+          GENERATED: ${{ inputs.generated }}
+        run: |
+          set -euo pipefail
+          read -ra generated <<< "$GENERATED"
+          if [ "${#generated[@]}" -eq 0 ]; then
+            echo "::error::regenerate is set, so generated must name the paths it writes"
+            exit 1
+          fi
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run "$SCRIPT"
+
+          others=$(git status --porcelain --untracked-files=all -- . \
+            ':(exclude)package-lock.json' "${generated[@]/#/:(exclude)}")
+          if [ -n "$others" ]; then
+            echo "::error::$SCRIPT changed files outside generated:"
+            echo "$others"
+            exit 1
+          fi
+          # The upload would follow a symlink.
+          irregular=$(find "${generated[@]}" ! -type f ! -type d)
+          if [ -n "$irregular" ]; then
+            echo "::error::not a regular file:"
+            echo "$irregular"
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/generated"
+          cp -RP --parents -- "${generated[@]}" "$RUNNER_TEMP/generated"
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: inputs.regenerate != '' && steps.move.outputs.moved == 'true'
+        with:
+          name: refresh-generated
+          path: ${{ runner.temp }}/generated
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  commit:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: refresh-upstream
+      cancel-in-progress: false
+    env:
+      BRANCH: chore/refresh-upstream
+      PACKAGES: ${{ inputs.packages }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: refresh-lockfile
+          path: ${{ runner.temp }}/lockfile
+
+      - uses: actions/download-artifact@v8.0.2
+        if: inputs.regenerate != '' && needs.build.outputs.moved == 'true'
+        with:
+          name: refresh-generated
+          path: ${{ runner.temp }}/generated
+
+      # Only the lockfile and the declared paths, whatever else was uploaded.
+      - name: Put the new files in place
+        env:
+          GENERATED: ${{ inputs.generated }}
+        run: |
+          set -euo pipefail
+          cp -- "$RUNNER_TEMP/lockfile/package-lock.json" package-lock.json
+          [ -d "$RUNNER_TEMP/generated" ] || exit 0
+          read -ra generated <<< "$GENERATED"
+          for path in "${generated[@]%/}"; do
+            rm -rf -- "$path"
+            mkdir -p -- "$(dirname -- "$path")"
+            cp -RP -- "$RUNNER_TEMP/generated/$path" "$path"
+          done
+
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ secrets.RELEASE_PLEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or update the pull request, with auto-merge on
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- package-lock.json; then
+            echo "already at the tip"
+            # A pull request still open from an earlier run is obsolete. The
+            # branch stays. A fork's branch of the same name is not ours.
+            prs=$(gh pr list --head "$BRANCH" --base main --state open \
+              --json number,isCrossRepository --jq '.[] | select(.isCrossRepository | not) | .number')
+            for pr in $prs; do
+              gh pr close "$pr" --comment "Closed by Refresh upstream: main is already at the tip."
+            done
+            exit 0
+          fi
+
+          title="fix(deps): take ${PACKAGES// / and } from main"
+          commit_of() { jq -r --arg p "node_modules/$1" '.packages[$p].resolved | split("#")[1]'; }
+          {
+            echo "Nothing needed: this merges itself when \`ci-gate / gate\` is green."
+            echo
+            for package in $PACKAGES; do
+              from=$(git show HEAD:package-lock.json | commit_of "$package")
+              to=$(commit_of "$package" < package-lock.json)
+              repo=$(jq -r --arg p "node_modules/$package" \
+                '.packages[$p].resolved | capture("github.com/(?<r>.+?)(\\.git)?#").r' package-lock.json)
+              [ "$from" = "$to" ] || echo "- $package: https://github.com/$repo/compare/$from...$to"
+            done
+            echo
+            echo "The release notes take each upstream change's own line, so this has none."
+            echo
+            echo "## Changelog line"
+            echo
+            echo "none"
+          } > "$RUNNER_TEMP/body.md"
+
+          # New files count too; a file the script deleted leaves the tree.
+          base=$(git rev-parse HEAD)
+          entries='[]'
+          while IFS= read -r path; do
+            sha=null
+            if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
+              echo "::error::not a regular file: $path"
+              exit 1
+            fi
+            if [ -e "$path" ]; then
+              sha=$(gh api "repos/$GITHUB_REPOSITORY/git/blobs" \
+                -F content=@"$path" -f encoding=utf-8 --jq '.sha | tojson')
+            fi
+            entries=$(jq -c --arg path "$path" --argjson sha "$sha" \
+              '. + [{path: $path, mode: "100644", type: "blob", sha: $sha}]' <<< "$entries")
+          done < <(git -c core.quotePath=false diff --name-only
+            git -c core.quotePath=false ls-files --others --exclude-standard)
+          tree=$(jq -n --arg base "$(git rev-parse "$base^{tree}")" --argjson tree "$entries" \
+              '{base_tree: $base, tree: $tree}' |
+            gh api "repos/$GITHUB_REPOSITORY/git/trees" --input - --jq .sha)
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/git/commits" \
+            -f message="$title" -f tree="$tree" -f "parents[]=$base" --jq .sha)
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" \
+              -f sha="$commit" -F force=true >/dev/null
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/heads/$BRANCH" -f sha="$commit" >/dev/null
+          fi
+
+          open=$(gh pr view "$BRANCH" --json number,state \
+            --jq 'select(.state == "OPEN") | .number' || true)
+          if [ -n "$open" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$open" \
+              -F body=@"$RUNNER_TEMP/body.md" >/dev/null
+          else
+            gh pr create --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          fi
+          gh pr merge "$BRANCH" --auto --squash

@@ -87,6 +87,20 @@ on:
           releases of the other packages tag but publish nothing.
         type: string
         default: "."
+      notes:
+        description: >-
+          Write each merged pull request's "Changelog line" into it first, so
+          the release notes say that instead of the commit subject. Pair it
+          with changelog-line.yml, which holds the line there.
+        type: boolean
+        default: false
+      upstreams:
+        description: >-
+          With `notes`: packages whose own changes are listed when a bump of
+          them ships. JSON, name to `repo` and `ships`, a pattern for the
+          files that reach this repository's users.
+        type: string
+        default: '{}'
     secrets:
       RELEASE_PLEASE_APP_CLIENT_ID:
         required: true
@@ -101,7 +115,26 @@ on:
         value: ${{ jobs.release-please.outputs.tag_name }}
 
 jobs:
+  # A failure here turns the run red and leaves terser notes; it never holds
+  # up a release.
+  notes:
+    if: inputs.notes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # the note goes in the merged pull request's body
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the last tag, and every commit since
+          persist-credentials: false
+      - uses: mark-brannan/.github/.github/actions/release-notes@main
+        with:
+          upstreams: ${{ inputs.upstreams }}
+
   release-please:
+    needs: notes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     # Per-repository: a concurrency group is scoped to the repository whose
     # workflow is running, which for a called workflow is the caller's.
