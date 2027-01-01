@@ -1010,10 +1010,9 @@ def is_unfinished(t, answer):
     """A rejected thread counts as unfinished: a rejection says the file
     needs no change for it, so an edit to that file is not trusted either.
     A rejected ask does not: it spans every file, and says only that the
-    comment asked for no change; it lets no edit in either. Nor is a replied
-    thread answered in words, or with nothing."""
-    return (not is_done(answer) and not (t.get("ask") and (answer or {}).get("rejected") is True)
-            and not is_words(t, answer))
+    comment asked for no change; it lets no edit in either. A replied
+    thread answered in words is unfinished too: its answer asked for no edit."""
+    return not is_done(answer) and not (t.get("ask") and (answer or {}).get("rejected") is True)
 
 
 def second(threads, agent, root):
