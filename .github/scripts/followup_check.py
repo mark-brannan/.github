@@ -67,7 +67,7 @@ BASELINE = {
     "plan_max": None, "plan_median": None, "no_cost": 0, "missing": 50,
 }
 
-SIDE = ("claude-maxims", "claude-arete", "claude-substantive")
+SIDE = ("claude-maxims", "claude-arete", "claude-security", "claude-substantive")
 SAMPLE = 10
 MODEL = "claude-fable-5-1"
 CLI_VERSION = "2.1.354"  # the version claude-review.yml's budget probe pins
