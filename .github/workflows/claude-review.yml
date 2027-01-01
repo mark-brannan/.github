@@ -185,8 +185,8 @@ name: Claude PR Review
 #            (`followup-risky-only`; the `review:deep` label overrides it, and
 #            no recorded reviewed head to compare never skips). Off by
 #            default, for a caller to turn back on: a diff of governing
-#            documents alone (`skip-governing-docs`; the design set the
-#            mixed-loops guard names: CLAUDE.md, .claude/rules, ADRs,
+#            documents alone (`skip-governing-docs`; the class
+#            `design_path` names: CLAUDE.md, .claude/rules, ADRs,
 #            decisions). No skip is set from line count.
 #   followup until FOLLOWUP_SONNET_UNTIL (in `env` below): every push after a
 #            pull request's first review, whatever it touches, by
@@ -549,8 +549,8 @@ jobs:
 
       # Whether to review, from the labels, the author and the diff alone;
       # the tier waits for substantive-check below, unless the review:deep
-      # label settles it. The path classes mirror the mixed-loops guard's
-      # design set and feed the skip and follow-up rules and the check's
+      # label settles it. The path classes mirror DESIGN in the claude
+      # repo's bin/nit-sweep and feed the skip and follow-up rules and the check's
       # fail-open, never the tier on their own. Every input reaches the
       # script through env, never interpolated into it.
       - name: Triage the pull request

@@ -161,7 +161,7 @@ DECIDE = re.compile(r"^(?:🤖|\s|\*)*(?:\[\w+\][\s*]*)*(?:\[(?:decide|judgment)
 TAGS = re.compile(r"^(?:🤖|\s|\*)*((?:\[\w+\][\s*]*)+)")
 BLOCKER = re.compile(r"^\s*(?:🤖\s*)?\[blocker\]")
 # The governing-document class: claude-review.yml's design_path and the
-# claude repo's mixed-loops design set, as fnmatch globs (`*` crosses `/`).
+# claude repo's DESIGN in bin/nit-sweep, as fnmatch globs (`*` crosses `/`).
 GOVERNING = ("CLAUDE.md", "*/CLAUDE.md", "AGENTS.md", ".claude/rules/*", ".claude/docs/*",
              "rules/*", "docs/decisions.md", "docs/references.md", "docs/adr/*", "*.adr.md",
              "docs/curia/*", "skills/curia/*", "skills/agora/*", ".claude/skills/curia/*",
