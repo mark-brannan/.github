@@ -278,7 +278,7 @@ name: Claude PR Review
 # on the comment's text, and an unattended merge can land its push. The plan
 # applies the same test to every thread it reads, so a stranger's thread is
 # never taken whatever started the run. A reply in a thread starts it too when
-# a person wrote it and it is unsigned (no 🤖): the fixer takes a thread such
+# a person wrote it and it is unsigned (it does not open with 🤖): the fixer takes a thread such
 # a reply ends, on any head, and does what it asks, answers what it asks, or,
 # when it asks nothing, posts nothing. A bot's reply or an agent's signed one
 # starts nothing. A new thread, reply or review goes once no
@@ -294,7 +294,7 @@ name: Claude PR Review
 # with write access is an ask on the whole pull request: fixer.py routes it
 # like a thread and lets its agent edit the pull request's files, and the
 # fixer answers it in a comment of its own. Bots' top-level comments, an
-# agent's signed note (🤖) and a command to another bot (`/` or `@` first)
+# agent's signed note (opening with 🤖) and a command to another bot (`/` or `@` first)
 # are not asks. zizmor rates the trigger high (dangerous-triggers): it runs
 # with secrets on any commenter's word, a fork's pull request included, and
 # carries no pull_request payload to test. The callers' job `if` lets
@@ -2472,7 +2472,8 @@ jobs:
   # fixer's concurrency group: there a burst of events that would skip could
   # cancel the pending fixer that does the work. The `if` passes only what can
   # add work: a new thread, and a person's reply in one, review body or
-  # top-level comment that is not an agent's signed note (🤖). The first step drops any author who is
+  # top-level comment that is not an agent's signed note (opening with 🤖; a
+  # Quote reply only holds one further in). The first step drops any author who is
   # not a trusted source (fixer.py `trusted`), without a reply. A new thread or
   # review goes while no review run of this head is in flight; one posted while
   # it runs is that run's fixer's, and taken here, a fix committed after the
@@ -2487,13 +2488,13 @@ jobs:
         github.event.pull_request.head.repo.full_name == github.repository) && (
         (github.event_name == 'pull_request_review_comment' && github.event.action == 'created' &&
          (!github.event.comment.in_reply_to_id || (github.event.comment.user.type == 'User' &&
-           !contains(github.event.comment.body, '🤖')))) ||
+           !startsWith(github.event.comment.body, '🤖')))) ||
         (github.event_name == 'pull_request_review' && github.event.action == 'submitted' &&
          github.event.review.user.type == 'User' && github.event.review.body &&
-         !contains(github.event.review.body, '🤖')) ||
+         !startsWith(github.event.review.body, '🤖')) ||
         (github.event_name == 'issue_comment' && github.event.action == 'created' &&
          github.event.issue.pull_request && github.event.comment.user.type == 'User' &&
-         !contains(github.event.comment.body, '🤖')))
+         !startsWith(github.event.comment.body, '🤖')))
     runs-on: ubuntu-latest
     timeout-minutes: 2
     # Read a person's permission and the pull request; nothing else.

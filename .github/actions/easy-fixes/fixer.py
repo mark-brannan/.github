@@ -68,7 +68,7 @@ A trusted source is a person the repository names (author association
 OWNER, MEMBER or COLLABORATOR) who can write to it (the API's permission,
 read by the workflow), or a review bot in TRUSTED_BOTS or the caller's list; every other thread is passed over in silence, since anyone
 can comment on a public pull request and the fixer edits on the text. A thread is replied when its last comment from a trusted source (or the
-fixer) is a trusted person's, unsigned (no 🤖) and not the thread's first:
+fixer) is a trusted person's, unsigned (it does not open with 🤖) and not the thread's first:
 that reply is the instruction, so it is taken on any head, whatever the
 thread's tags. Its agent is given the conversation, trusted and the fixer's
 own comments only, and no fence is applied by script. A change asked for ends
@@ -94,7 +94,7 @@ A top-level comment or a review body on the pull request from a person
 with write access is an ask on the whole pull request: posted since the head's last commit that
 is not the fixer's, and not yet answered (the fixer's reply carries
 ASK_MARK; a `raced` one carries ASK_RETRY_MARK, and is taken again whatever
-was pushed since). An agent's signed note (🤖) and a command to another bot (a
+was pushed since). An agent's signed note (it opens with 🤖) and a command to another bot (a
 comment opening with `/` or `@`) are not asks. An ask is routed like a
 thread, by its tags; on a pull request that touches a governing document,
 or only prose, it goes to careful. Its agent may edit any file the pull
@@ -191,7 +191,14 @@ ASK_RETRY_MARK = "<!-- claude-fixer-ask-retry {} -->"
 ASK_RACED = re.compile(r"<!-- claude-fixer-ask-retry (r?\d+) -->")
 MAX_RACES = 2
 # A person's reply must say one of these before an answer may resolve a thread.
-SAYS_RESOLVE = re.compile(r"resolv|\bclos(?:e|ed|ing)\b", re.I)
+SAYS_RESOLVE = re.compile(r"(?<!not )(?<!n't )(?<!n’t )(?<!never )\b(?:resolv|clos(?:e|ed|ing)\b)", re.I)
+# A quoted line is an earlier message's words, not the reply's.
+QUOTED = re.compile(r"^[ \t]*>.*$", re.M)
+
+
+def signed(body):
+    """An agent's post opens with 🤖; a person's Quote reply only holds one."""
+    return (body or "").lstrip().startswith("🤖")
 
 
 # A thread's path reaches the agent's --allowedTools, so only plain path
@@ -414,7 +421,7 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers
         # A person's unsigned word, last, is unanswered and is the instruction.
         last = said[-1] if said else None
         asked = bool(last and last not in own and source(last, trusted_bots, writers) == "person"
-                     and "🤖" not in (last.get("body") or ""))
+                     and not signed(last.get("body")))
         if who is None and not asked:
             continue
         # An untrusted first comment is not read, tags and fences included.
@@ -454,7 +461,7 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers
             "lane": path_lane(body, n.get("path")) if asked else lane(body, n.get("path")),
             **({"nit": True} if not asked and is_nit(body, n.get("path"), who) else {}),
             **({"reply": True,
-                "may_resolve": bool(SAYS_RESOLVE.search(last.get("body") or "")),
+                "may_resolve": bool(SAYS_RESOLVE.search(QUOTED.sub("", last.get("body") or ""))),
                 "conversation": [{"from": (c.get("author") or {}).get("login"), "text": c.get("body") or ""}
                                  for c in ([first] if who else []) + said]} if asked else {}),
             **({"races": len(raced)} if raced else {}),
@@ -505,7 +512,7 @@ def pr_asks(comments, since, writers, skipped=None):
         first = {"author": {"login": user.get("login"), "__typename": user.get("type")},
                  "authorAssociation": c.get("author_association")}
         body = c.get("body") or ""
-        if (source(first, frozenset(), writers) != "person" or not body.strip() or "🤖" in body
+        if (source(first, frozenset(), writers) != "person" or not body.strip() or signed(body)
                 or NOT_AN_ASK.match(body) or str(c.get("id")) in answered):
             continue
         made = when(c.get("created_at"))
@@ -1095,7 +1102,7 @@ def gate(threads, agent, root, redo=None, second_agent=()):
             touched_unfinished.discard(p)
     allowed = {t["path"] for t in threads if t.get("status") == "fixed"}
     allowed |= {t["path"] for t in agent_threads
-                if t["path"] not in unfinished and (done(t) or not (t.get("ask") or t.get("reply")))}
+                if t["path"] not in unfinished and (done(t) or not t.get("ask"))}
     kept, reverted = [], {}
     for path, deleted in changed_tracked(root):
         if path in touched_unfinished:
