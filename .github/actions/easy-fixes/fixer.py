@@ -14,7 +14,8 @@ where the tests reach it.
           fence pair replaced in the pull request's body text; on a head
           the fixer itself committed, a bot's threads too, until the
           fixer's rounds are spent (loop_cap); an open one on an earlier
-          head is not taken, and its reply says so; and the
+          head is not taken, and its reply says so; a thread where a trusted
+          person has replied last (below), on any head; and the
           pull request's top-level comments that ask for a change (asks,
           below)
   second  after the lanes' agents: each file an agent edited, finishing some
@@ -45,7 +46,7 @@ where the tests reach it.
           embedded scripts do not (parse_problem); plan refuses a suggestion
           by the same check
 
-A thread ends one of five ways. `fixed`: the change is committed, and the
+A thread ends one of five ways, a replied one also `answered` or `quiet`. `fixed`: the change is committed, and the
 thread is resolved. `rejected`: the agent is sure the finding is moot or
 invalid, gives its reason, made no edit to the file, and saw the file as the
 head has it (no suggestion applied to it in this run); the reply says
@@ -66,7 +67,17 @@ the thread is resolved. What was deferred is collected later from those threads.
 A trusted source is a person the repository names (author association
 OWNER, MEMBER or COLLABORATOR) who can write to it (the API's permission,
 read by the workflow), or a review bot in TRUSTED_BOTS or the caller's list; every other thread is passed over in silence, since anyone
-can comment on a public pull request and the fixer edits on the text. Each
+can comment on a public pull request and the fixer edits on the text. A thread is replied when its last comment from a trusted source (or the
+fixer) is a trusted person's, unsigned (it does not open with 🤖) and not the thread's first:
+that reply is the instruction, so it is taken on any head, whatever the
+thread's tags. Its agent is given the conversation, trusted and the fixer's
+own comments only, and no fence is applied by script. A change asked for ends
+`fixed`, as any thread does. A question ends `answered`: a reply in words, the
+thread left open unless the person's reply says to resolve or close it. A
+reply that asks for nothing ends `quiet`: nothing is posted. It is mechanical
+or careful by its path, never easy or owner, and neither round cap holds it.
+
+Each
 taken thread gets a lane, which picks the model that works it:
 
   easy        tagged [easy]: a fence the script applies, or the small model
@@ -83,7 +94,7 @@ A top-level comment or a review body on the pull request from a person
 with write access is an ask on the whole pull request: posted since the head's last commit that
 is not the fixer's, and not yet answered (the fixer's reply carries
 ASK_MARK; a `raced` one carries ASK_RETRY_MARK, and is taken again whatever
-was pushed since). An agent's signed note (🤖) and a command to another bot (a
+was pushed since). An agent's signed note (it opens with 🤖) and a command to another bot (a
 comment opening with `/` or `@`) are not asks. An ask is routed like a
 thread, by its tags; on a pull request that touches a governing document,
 or only prose, it goes to careful. Its agent may edit any file the pull
@@ -179,6 +190,15 @@ RETRY_MARK = "<!-- claude-fixer-retry -->"
 ASK_RETRY_MARK = "<!-- claude-fixer-ask-retry {} -->"
 ASK_RACED = re.compile(r"<!-- claude-fixer-ask-retry (r?\d+) -->")
 MAX_RACES = 2
+# A person's reply must say one of these before an answer may resolve a thread.
+SAYS_RESOLVE = re.compile(r"(?<!not )(?<!n't )(?<!n’t )(?<!never )\b(?:resolv|clos(?:e|ed|ing)\b)", re.I)
+# A quoted line is an earlier message's words, not the reply's.
+QUOTED = re.compile(r"^[ \t]*>.*$", re.M)
+
+
+def signed(body):
+    """An agent's post opens with 🤖; a person's Quote reply only holds one."""
+    return (body or "").lstrip().startswith("🤖")
 
 
 # A thread's path reaches the agent's --allowedTools, so only plain path
@@ -343,6 +363,11 @@ def lane(body, path):
         return "easy"
     if DECIDE.search(body):
         return "owner"
+    return path_lane(body, path)
+
+
+def path_lane(body, path):
+    """careful or mechanical, for a finding no tag sends elsewhere."""
     if governing(path):
         return "careful"
     if (path or "").lower().endswith(PROSE) or BLOCKER.match(body):
@@ -364,7 +389,9 @@ def is_nit(body, path, who):
 def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers=frozenset(), shas=()):
     """This head's unresolved threads from a trusted source, with no reply yet
     (a reply means someone, or an earlier fixer run, has already answered
-    it), each with its lane. One on an earlier head comes back `stale`, to be
+    it), each with its lane, and every unresolved thread, on any head, that a
+    trusted person has replied to last (`reply`, with its `conversation`; see
+    the module's docstring). One on an earlier head comes back `stale`, to be
     told so rather than fixed, unless it is the owner's. One on a later head
     is passed over with no reply, which would keep that head's own run from
     taking it: `shas` is the pull request's commits in order, and when a
@@ -382,9 +409,6 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers
             continue
         first = comments[0]
         who = source(first, trusted_bots, writers)
-        if who is None:
-            continue
-        body = first.get("body") or ""
         total = (n.get("comments") or {}).get("totalCount", len(comments))
         # A reply from a trusted source answers the thread; anyone else's is
         # neither read nor counted, since anyone may reply on a public PR.
@@ -392,11 +416,23 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers
         own = [c for c in comments[1:]
                if ((c.get("author") or {}).get("login") or "") == ASK_REPLIER.removesuffix("[bot]")]
         raced = [c for c in own if RETRY_MARK in (c.get("body") or "")]
-        repliers = sorted({(c.get("author") or {}).get("login") or "?" for c in comments[1:]
-                           if c not in raced and (c in own or source(c, trusted_bots, writers))})
+        said = [c for c in comments[1:]
+                if c not in raced and (c in own or source(c, trusted_bots, writers))]
+        # A person's unsigned word, last, is unanswered and is the instruction.
+        last = said[-1] if said else None
+        asked = bool(last and last not in own and source(last, trusted_bots, writers) == "person"
+                     and not signed(last.get("body")))
+        if who is None and not asked:
+            continue
+        # An untrusted first comment is not read, tags and fences included.
+        body = (first.get("body") or "") if who else ""
+        if asked:
+            # Only the tries lost since this reply count against it.
+            raced = [c for c in raced if comments.index(c) > comments.index(last)]
+        repliers = [] if asked else sorted({(c.get("author") or {}).get("login") or "?" for c in said})
         why = None
         oid = (first.get("originalCommit") or {}).get("oid")
-        stale = oid != head and not raced
+        stale = oid != head and not raced and not asked
         if n.get("isResolved"):
             why = "resolved"
         elif repliers:
@@ -411,7 +447,7 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers
             if skipped is not None:
                 skipped.append((first.get("url", ""), why))
             continue
-        start, end = (("startLine", "line") if raced else ("originalStartLine", "originalLine"))
+        start, end = (("startLine", "line") if raced or asked else ("originalStartLine", "originalLine"))
         out.append({
             "thread_id": n["id"],
             "comment_id": first["databaseId"],
@@ -421,9 +457,13 @@ def review_threads(nodes, head, skipped=None, trusted_bots=TRUSTED_BOTS, writers
             "end": n.get(end),
             "side": n.get("diffSide") or "RIGHT",
             "body": body,
-            "source": who,
-            "lane": lane(body, n.get("path")),
-            **({"nit": True} if is_nit(body, n.get("path"), who) else {}),
+            "source": "person" if asked else who,
+            "lane": path_lane(body, n.get("path")) if asked else lane(body, n.get("path")),
+            **({"nit": True} if not asked and is_nit(body, n.get("path"), who) else {}),
+            **({"reply": True,
+                "may_resolve": bool(SAYS_RESOLVE.search(QUOTED.sub("", last.get("body") or ""))),
+                "conversation": [{"from": (c.get("author") or {}).get("login"), "text": c.get("body") or ""}
+                                 for c in ([first] if who else []) + said]} if asked else {}),
             **({"races": len(raced)} if raced else {}),
             **({"stale": True} if stale else {}),
         })
@@ -472,7 +512,7 @@ def pr_asks(comments, since, writers, skipped=None):
         first = {"author": {"login": user.get("login"), "__typename": user.get("type")},
                  "authorAssociation": c.get("author_association")}
         body = c.get("body") or ""
-        if (source(first, frozenset(), writers) != "person" or not body.strip() or "🤖" in body
+        if (source(first, frozenset(), writers) != "person" or not body.strip() or signed(body)
                 or NOT_AN_ASK.match(body) or str(c.get("id")) in answered):
             continue
         made = when(c.get("created_at"))
@@ -810,9 +850,11 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
         threads.append(t)
     by_path = {}
     for t in threads:
-        fences = suggestions(t["body"])
+        # On a replied thread the reply is the instruction, not the finding's
+        # fences: its agent reads both.
+        fences = [] if t.get("reply") else suggestions(t["body"])
         path = t["path"]
-        edit = body_edit(t["body"])
+        edit = None if t.get("reply") else body_edit(t["body"])
         problem = path_problem(root, path) if path else None
         # The script applies an [easy] fence, or a person's; a bot's other
         # fence is a proposal its lane's agent weighs. On a thread taken
@@ -837,7 +879,7 @@ def plan(nodes, head, root, head_message="", moved=(), skipped=None, trusted_bot
             t.update(status="not-taken", why=problem)
         elif path in moved:
             t.update(status="not-taken", why="the merge with the base changed this file, so the review's lines may not hold")
-        elif t["lane"] != "easy" and cap_why and (t.get("ask") or not fences or not scripted):
+        elif t["lane"] != "easy" and cap_why and not t.get("reply") and (t.get("ask") or not fences or not scripted):
             # The cap counts agent rounds, so it holds only what would run one.
             t.update(status="left", why=cap_why)
         elif t.get("ask") or not fences or not scripted:
@@ -956,11 +998,27 @@ def is_done(answer):
     return (answer or {}).get("done") is True
 
 
+def is_words(t, answer):
+    """A replied thread's answer that needs no edit: words, or nothing to say."""
+    answer = answer or {}
+    return bool(t.get("reply")) and not is_done(answer) and (
+        answer.get("nothing") is True or answer.get("rejected") is True or bool(prose(answer.get("answer"))))
+
+
+def prose(text):
+    """Model text as a reply in words: lines kept, no @-mention, no token, no
+    HTML comment (the fixer's marks are those), at most ANSWER_MAX characters."""
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", str(text or "").replace("\r\n", "\n")).strip()
+    text = SECRET.sub("[redacted]", text).replace("<!--", "&lt;!--").replace("@", "@\u200b")
+    return text[:ANSWER_MAX]
+
+
 def is_unfinished(t, answer):
     """A rejected thread counts as unfinished: a rejection says the file
     needs no change for it, so an edit to that file is not trusted either.
     A rejected ask does not: it spans every file, and says only that the
-    comment asked for no change; it lets no edit in either."""
+    comment asked for no change; it lets no edit in either. A replied
+    thread answered in words is unfinished too: its answer asked for no edit."""
     return not is_done(answer) and not (t.get("ask") and (answer or {}).get("rejected") is True)
 
 
@@ -996,7 +1054,8 @@ def second(threads, agent, root):
         else:
             tasks[t["thread_id"]] = {"thread_id": t["thread_id"], "path": t["path"], "line": t["end"],
                                      "finding": t["body"],
-                                     **({"line_in_doubt": True} if t.get("line_in_doubt") else {})}
+                                     **({"line_in_doubt": True} if t.get("line_in_doubt") else {}),
+                                     **({"conversation": t["conversation"]} if t.get("reply") else {})}
     top = max((LANES.index(t["lane"]) for t in again), default=0)
     return {"files": files, "lane": LANES[top], "tasks": list(tasks.values())}
 
@@ -1042,7 +1101,8 @@ def gate(threads, agent, root, redo=None, second_agent=()):
             undone[p] = UNDONE
             touched_unfinished.discard(p)
     allowed = {t["path"] for t in threads if t.get("status") == "fixed"}
-    allowed |= {t["path"] for t in agent_threads if t["path"] not in unfinished and (done(t) or not t.get("ask"))}
+    allowed |= {t["path"] for t in agent_threads
+                if t["path"] not in unfinished and (done(t) or not t.get("ask"))}
     kept, reverted = [], {}
     for path, deleted in changed_tracked(root):
         if path in touched_unfinished:
@@ -1068,6 +1128,16 @@ def gate(threads, agent, root, redo=None, second_agent=()):
             if a is None:
                 t.update(status="left", why="the agent gave no answer for it"
                          + (" when asked again without the file's unfinished threads" if again(t) else ""))
+            elif is_words(t, a):
+                # Nothing here resolves unless the person's own reply said to.
+                said = prose(a.get("answer"))
+                if not said and a.get("rejected") is True:
+                    said = "No change made: " + (plain(a.get("why")) or "no reason was given")
+                if said:
+                    t.update(status="answered", answer=said,
+                             resolve=a.get("resolve") is True and bool(t.get("may_resolve")))
+                else:
+                    t.update(status="quiet", why="the reply asks for nothing")
             elif a.get("rejected") is True and a.get("done") is not True:
                 why = plain(a.get("why"))
                 if not why:
@@ -1088,6 +1158,8 @@ def gate(threads, agent, root, redo=None, second_agent=()):
             elif t["path"] in kept and not (t.get("ask") and t.get("base") == digest(root, t["path"])):
                 # An ask spans files; one only a suggestion changed is not its fix.
                 t.update(status="fixed", how="agent")
+                if t.get("reply") and prose(a.get("answer")):
+                    t["answer"] = prose(a.get("answer"))
             else:
                 why = reverted.get(t["path"])
                 t.update(status="left", why=why if why == UNDONE else f"the agent said done but {'its edit was reverted: ' + why if why else 'changed nothing'}")
@@ -1248,7 +1320,9 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None, ra
         if t.get("nit") and t["status"] not in ("fixed", "rejected"):
             t.update(status="deferred", why=t.get("why") or failure or "not attempted")
         mark = ""
-        if t["status"] == "fixed" and t.get("how") == "body":
+        if t["status"] == "answered":
+            text = f"🤖 {t['answer']}"
+        elif t["status"] == "fixed" and t.get("how") == "body":
             text = "🤖 Fixed in the pull request's body (the body-old text replaced by the body-new text)."
         elif t["status"] == "fixed":
             text = f"🤖 Fixed in {sha} ({'suggestion applied' if t.get('how') == 'suggestion' else 'agent edit'})."
@@ -1265,12 +1339,16 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None, ra
             mark = f"\n\n{RETRY_MARK}"
         elif t["status"] == "not-taken":
             text = f"🤖 Not taken by the fixer: {t['why']}."
+        elif t["status"] == "quiet":
+            continue
         elif t["status"] == "owner":
             # A [decide] finding already says whose it is; a reply would only
             # put one more comment in front of the owner.
             continue
         else:
             text = f"🤖 Left for the author: {t.get('why') or 'not attempted'}."
+        if t["status"] == "fixed" and t.get("answer"):
+            text += f"\n\n{t['answer']}"
         if note:
             text += f"\n\n{note}"
         signed = signs.get(t.get("lane"), sign) if t.get("agent") else sign
@@ -1283,12 +1361,13 @@ def report(threads, sha, failure, sign, note="", body_failure="", signs=None, ra
                             "body": f"{text}\n\n{signed}\n\n{end}", "resolve": False})
             continue
         replies.append({"comment_id": t["comment_id"], "body": f"{text}\n\n{signed}{mark}",
-                        "thread_id": t["thread_id"], "resolve": t["status"] in ("fixed", "rejected", "deferred")})
-    counts = {k: sum(t["status"] == k for t in threads) for k in ("fixed", "rejected", "deferred", "not-taken", "raced", "left", "owner")}
+                        "thread_id": t["thread_id"],
+                        "resolve": t["status"] in ("fixed", "rejected", "deferred") or bool(t.get("resolve"))})
+    counts = {k: sum(t["status"] == k for t in threads) for k in ("fixed", "answered", "rejected", "deferred", "not-taken", "raced", "left", "owner", "quiet")}
     md = ["### Claude fixer", "",
           f"fixed {counts['fixed']}, rejected {counts['rejected']}, deferred {counts['deferred']}, not taken {counts['not-taken']}, "
           f"raced {counts['raced']}, left {counts['left']}, "
-          f"for the owner {counts['owner']}"
+          f"for the owner {counts['owner']}, answered {counts['answered']}, nothing asked {counts['quiet']}"
           + (f"; commit {sha}" if sha else "") + (f"; {note}" if note else ""), ""]
     if threads:
         md += ["| thread | path | lane | outcome | why |", "|---|---|---|---|---|"]
@@ -1317,6 +1396,7 @@ GENERATED = re.compile(r"(?:^|/)(?:vendor|vendored|third_party|node_modules|dist
 # `=======` is left out: it is also a Markdown heading underline.
 MARKER = re.compile(rb"^(?:<{7}|>{7}|\|{7})(?: |\r?$)", re.M)
 NOTE_MAX = 200
+ANSWER_MAX = 3000
 # claude-code-action checks these out from the base and resets them in the
 # index before the model starts (its restore-config), so a conflict in one
 # would reach the model already overwritten.
