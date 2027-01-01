@@ -2755,6 +2755,8 @@ jobs:
         what counts as done stay exactly as they are; a fix that would
         change any of those, or that reads as undoing what the document
         says the owner decided, is left, with why.
+        That limit does not hold for a finding with `conversation`: there
+        the person's last message decides, as the brief below says.
     steps:
       # Every run skips a pull request that is not open, read live: a re-run
       # carries its old event, and a merge may have deleted the branch.
