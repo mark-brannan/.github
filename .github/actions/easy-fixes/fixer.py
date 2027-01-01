@@ -191,7 +191,7 @@ ASK_RETRY_MARK = "<!-- claude-fixer-ask-retry {} -->"
 ASK_RACED = re.compile(r"<!-- claude-fixer-ask-retry (r?\d+) -->")
 MAX_RACES = 2
 # A person's reply must say one of these before an answer may resolve a thread.
-SAYS_RESOLVE = re.compile(r"resolv|\bclose\b", re.I)
+SAYS_RESOLVE = re.compile(r"resolv|\bclos(?:e|ed|ing)\b", re.I)
 
 
 # A thread's path reaches the agent's --allowedTools, so only plain path
